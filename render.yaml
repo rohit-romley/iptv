@@ -1,0 +1,33 @@
+# Render Blueprint - Deploy to Render.com
+# https://render.com/docs/blueprint-spec
+#
+# IMPORTANT: Sensitive environment variables (STB_MAC, STB_SERIAL_NUMBER, STB_DEVICE_ID)
+# must be set manually in Render's dashboard under Environment Variables.
+# See DEPLOYMENT.md for instructions.
+
+services:
+  - type: web
+    name: iptv-proxy
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STB_HOSTNAME
+        value: tv.kiwi4k.me
+      - key: STB_PORT
+        value: "80"
+      - key: STB_CONTEXT_PATH
+        value: /stalker_portal
+      # Sensitive values below must be set in Render dashboard
+      # Do NOT commit these values to git
+      # - key: STB_MAC
+      #   value: YOUR_MAC_ADDRESS
+      # - key: STB_SERIAL_NUMBER
+      #   value: YOUR_SERIAL_NUMBER
+      # - key: STB_DEVICE_ID
+      #   value: YOUR_DEVICE_ID
+

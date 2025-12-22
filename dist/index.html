@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IPTV Web Player</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+    
+    <!-- External Dependencies -->
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js"></script>
+  <script type="module" crossorigin src="/assets/index-BNO9X2LT.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-h8Sw-CUj.css">
+</head>
+<body>
+    <!-- Top Navigation Bar -->
+    <nav class="top-nav" id="top-nav">
+        <div class="top-nav-left">
+            <button id="menu-toggle-btn" class="menu-toggle">☰</button>
+            <h1 class="top-nav-logo">IPTV</h1>
+        </div>
+        <div class="top-nav-center">
+            <button class="top-nav-tab" data-category="all">Browse</button>
+        </div>
+        <div class="top-nav-right">
+            <button id="search-toggle-btn" class="search-toggle">🔍</button>
+            <div id="status-text" class="status-text">Ready</div>
+        </div>
+    </nav>
+
+    <!-- HTTPS Warning Banner -->
+    <div id="https-banner" style="display: none; background: linear-gradient(90deg, #f59e0b, #d97706); padding: 0.75rem 1rem; text-align: center; font-size: 0.875rem; color: #000; margin-top: 70px;">
+        ⚠️ <strong>HTTPS Mode:</strong> Browser playback unavailable. Use VLC or IINA with the <strong>M3U Playlist URL</strong> below for streaming.
+        <button onclick="copyToClipboard(window.location.origin + '/playlist.m3u')" style="margin-left: 1rem; padding: 0.25rem 0.75rem; background: #000; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 0.75rem;">
+            📋 Copy M3U URL
+        </button>
+    </div>
+
+    <!-- Sidebar Backdrop -->
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+    <!-- Main Content -->
+    <main class="main">
+        <!-- Sidebar -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <h2>Menu</h2>
+                <button id="sidebar-close-btn" class="sidebar-close">✕</button>
+            </div>
+            <div class="sidebar-tabs">
+                <button class="tab-btn active" data-tab="live">📺 Live TV</button>
+                <button class="tab-btn" data-tab="vod">🎬 Movies & Shows</button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="search-input" placeholder="Search..." class="search-input">
+            </div>
+            <div class="sidebar-content">
+                <div id="channel-list" class="channel-list"></div>
+            </div>
+        </aside>
+
+        <!-- Content -->
+        <div class="content">
+            <!-- Hero Banner -->
+            <div class="hero-banner" id="hero-banner">
+                <div class="hero-backdrop" id="hero-backdrop"></div>
+                <video class="hero-video" id="hero-video" muted autoplay loop></video>
+                <div class="hero-content">
+                    <h1 class="hero-title" id="hero-title">Welcome</h1>
+                    <p class="hero-description" id="hero-description">Select a channel to start watching</p>
+                    <div class="hero-actions">
+                        <button class="hero-btn hero-play-btn" id="hero-play-btn">
+                            <span class="hero-btn-icon">▶</span> Play
+                        </button>
+                        <button class="hero-btn hero-info-btn" id="hero-info-btn">
+                            <span class="hero-btn-icon">ℹ</span> Info
+                        </button>
+                    </div>
+                </div>
+                <button class="hero-volume-btn" id="hero-volume-btn">🔇</button>
+            </div>
+
+            <!-- Content Rows (Netflix-style) -->
+            <div class="content-rows" id="content-rows"></div>
+        </div>
+    </main>
+
+    <!-- Video Overlay (Full Screen) -->
+    <div class="video-overlay" id="video-overlay">
+        <button class="video-overlay-close" id="video-overlay-close">✕</button>
+        <div class="video-overlay-player">
+            <video id="video-player-overlay" controls autoplay></video>
+        </div>
+    </div>
+
+    <!-- Search Overlay -->
+    <div class="search-overlay" id="search-overlay">
+        <div class="search-overlay-header">
+            <input type="text" id="search-overlay-input" placeholder="Search for channels or content..." class="search-overlay-input">
+            <button id="search-overlay-close" class="search-overlay-close">✕</button>
+        </div>
+        <div class="search-overlay-results" id="search-overlay-results"></div>
+    </div>
+
+    <!-- Mini Player -->
+    <div class="mini-player" id="mini-player">
+        <video id="mini-player-video" muted></video>
+        <button class="mini-player-close" id="mini-player-close">✕</button>
+    </div>
+
+    <!-- Episode Modal (for TV Series) -->
+    <div class="episode-modal" id="episode-modal">
+        <div class="episode-modal-content">
+            <button class="episode-modal-close" id="episode-modal-close">✕</button>
+            <div class="episode-modal-header">
+                <h2 id="episode-modal-title">Select Episode</h2>
+            </div>
+            <div class="episode-modal-seasons" id="episode-modal-seasons"></div>
+            <div class="episode-modal-episodes" id="episode-modal-episodes"></div>
+        </div>
+    </div>
+
+</body>
+</html>

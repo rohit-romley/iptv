@@ -1,0 +1,295 @@
+/**
+ * API Service
+ * Handles all API requests with logging and error handling
+ */
+
+import { logger } from '../utils/logger.js';
+
+class ApiService {
+  constructor() {
+    this.baseUrl = window.location.origin;
+    logger.api.info('API Service initialized', { baseUrl: this.baseUrl });
+  }
+
+  async request(url, options = {}) {
+    const fullUrl = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
+    
+    try {
+      const response = await logger.logRequest(fullUrl, options, 'API');
+      return response;
+    } catch (error) {
+      logger.api.error('Request failed', {
+        url: fullUrl,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchChannels(page = 1, limit = 50) {
+    logger.api.info('Fetching channels', { page, limit });
+    const timer = logger.startTimer(`fetchChannels(page=${page})`);
+    
+    try {
+      const response = await this.request(`/api/channels?page=${page}&limit=${limit}`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      const duration = timer.end({ 
+        channelCount: data.channels?.length || 0,
+        totalPages: data.pagination?.total_pages || 0
+      });
+      
+      logger.api.debug('Channels fetched successfully', {
+        page,
+        channels: data.channels?.length || 0,
+        categories: data.categories?.length || 0,
+        duration: `${duration.toFixed(2)}ms`
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch channels', {
+        page,
+        limit,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchVodCategories() {
+    logger.api.info('Fetching VOD categories');
+    const timer = logger.startTimer('fetchVodCategories');
+    
+    try {
+      const response = await this.request('/api/vod/categories');
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      timer.end({ categoryCount: data.categories?.length || 0 });
+      
+      logger.api.debug('VOD categories fetched', {
+        count: data.categories?.length || 0
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch VOD categories', {
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchVodMovies(categoryId, page = 1, search = '') {
+    logger.api.info('Fetching VOD movies', { categoryId, page, search });
+    const timer = logger.startTimer(`fetchVodMovies(cat=${categoryId}, page=${page})`);
+    
+    try {
+      let url = `/api/vod/${categoryId}?page=${page}`;
+      if (search) {
+        url += `&search=${encodeURIComponent(search)}`;
+      }
+      
+      const response = await this.request(url);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      timer.end({ 
+        movieCount: data.movies?.length || 0,
+        totalPages: data.page_count || 0
+      });
+      
+      logger.api.debug('VOD movies fetched', {
+        categoryId,
+        page,
+        search,
+        movies: data.movies?.length || 0,
+        totalPages: data.page_count || 0
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch VOD movies', {
+        categoryId,
+        page,
+        search,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchSeasons(seriesId) {
+    logger.api.info('Fetching series seasons', { seriesId });
+    const timer = logger.startTimer(`fetchSeasons(${seriesId})`);
+    
+    try {
+      const response = await this.request(`/api/vod/${seriesId}/seasons`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      timer.end({ seasonCount: data.seasons?.length || 0 });
+      
+      logger.api.debug('Seasons fetched', {
+        seriesId,
+        seasons: data.seasons?.length || 0
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch seasons', {
+        seriesId,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchEpisodes(seriesId, seasonId) {
+    logger.api.info('Fetching season episodes', { seriesId, seasonId });
+    const timer = logger.startTimer(`fetchEpisodes(${seriesId}/${seasonId})`);
+    
+    try {
+      const response = await this.request(`/api/vod/${seriesId}/seasons/${seasonId}/episodes`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      timer.end({ episodeCount: data.episodes?.length || 0 });
+      
+      logger.api.debug('Episodes fetched', {
+        seriesId,
+        seasonId,
+        episodes: data.episodes?.length || 0
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch episodes', {
+        seriesId,
+        seasonId,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async globalSearch(query, type = 'all', limit = 50) {
+    logger.api.info('Performing global search', { query, type, limit });
+    const timer = logger.startTimer(`globalSearch("${query}")`);
+    
+    try {
+      const params = new URLSearchParams({
+        q: query,
+        type: type,
+        limit: limit.toString()
+      });
+      
+      const response = await this.request(`/api/search?${params}`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      timer.end({ 
+        vodResults: data.vod?.length || 0,
+        liveResults: data.live?.length || 0,
+        total: data.total || 0
+      });
+      
+      logger.api.debug('Global search completed', {
+        query,
+        vodResults: data.vod?.length || 0,
+        liveResults: data.live?.length || 0,
+        total: data.total || 0
+      });
+      
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Global search failed', {
+        query,
+        type,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  getStreamUrl(channelId) {
+    const url = `${this.baseUrl}/stream/${channelId}`;
+    logger.api.debug('Generated stream URL', { channelId, url });
+    return url;
+  }
+
+  getVodUrl(vodId, seasonId = null, episodeId = null) {
+    let url = `${this.baseUrl}/vod/${vodId}`;
+    if (seasonId && episodeId) {
+      url += `?season_id=${seasonId}&episode_id=${episodeId}`;
+    }
+    logger.api.debug('Generated VOD URL', { vodId, seasonId, episodeId, url });
+    return url;
+  }
+
+  getPlaylistUrl() {
+    const url = `${this.baseUrl}/playlist.m3u`;
+    logger.api.debug('Generated playlist URL', { url });
+    return url;
+  }
+
+  getVodPlaylistUrl() {
+    const url = `${this.baseUrl}/vod-playlist.m3u`;
+    logger.api.debug('Generated VOD playlist URL', { url });
+    return url;
+  }
+}
+
+// Create singleton instance
+const apiService = new ApiService();
+
+export { apiService };
+export default apiService;
+

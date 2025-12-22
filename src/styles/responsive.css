@@ -1,0 +1,171 @@
+/* Responsive Design - Media Queries */
+
+@media (max-width: 768px) {
+    .top-nav {
+        padding: 0 1rem;
+        height: 60px;
+    }
+
+    .top-nav-logo {
+        font-size: 1.25rem;
+    }
+    
+    .top-nav-tabs {
+        display: none;
+    }
+
+    .main {
+        padding-top: 60px;
+    }
+
+    .sidebar {
+        top: 60px;
+        height: calc(100vh - 60px);
+        width: 100%;
+        left: -100%;
+    }
+    
+    .sidebar.open {
+        left: 0;
+    }
+
+    .hero-banner {
+        min-height: 300px;
+        max-height: 60vh;
+    }
+
+    .hero-banner-title,
+    .hero-title {
+        font-size: 2rem;
+    }
+
+    .hero-banner-description,
+    .hero-description {
+        font-size: 0.9rem;
+        line-height: 1.4;
+    }
+
+    .hero-banner-content,
+    .hero-content {
+        padding: 2rem 1rem 1.5rem;
+    }
+    
+    .hero-banner-actions,
+    .hero-actions {
+        flex-direction: column;
+        width: 100%;
+    }
+    
+    .hero-play-btn,
+    .hero-info-btn {
+        width: 100%;
+        justify-content: center;
+    }
+    
+    .hero-volume-btn {
+        width: 32px;
+        height: 32px;
+        bottom: 25%;
+        right: 1rem;
+    }
+
+    .content-card {
+        width: 150px;
+    }
+    
+    .content-card:hover {
+        transform: scale(1.1);
+    }
+
+    .content-rows {
+        padding: 1.5rem 1rem;
+    }
+    
+    .content-row {
+        margin-bottom: 2rem;
+    }
+    
+    .content-row-title {
+        font-size: 1.25rem;
+    }
+
+    .content-grid {
+        padding: 1.5rem 1rem;
+    }
+    
+    .content-grid-title {
+        font-size: 1.5rem;
+    }
+    
+    .content-grid-items {
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 1rem;
+    }
+
+    .video-overlay-player {
+        width: 100%;
+        padding: 0;
+    }
+    
+    .video-overlay-close {
+        top: 1rem;
+        right: 1rem;
+        width: 40px;
+        height: 40px;
+    }
+    
+    .mini-player {
+        width: 200px;
+        bottom: 10px;
+        right: 10px;
+    }
+    
+    .episode-modal {
+        padding: 1rem;
+    }
+    
+    .episode-grid {
+        grid-template-columns: 1fr;
+    }
+    
+    .search-overlay-input {
+        font-size: 1.5rem;
+    }
+    
+    /* Touch-friendly tap targets */
+    .content-card-preview-btn {
+        width: 44px;
+        height: 44px;
+        font-size: 1rem;
+    }
+    
+    .tab-btn {
+        padding: 1rem;
+        font-size: 1rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .hero-banner-title,
+    .hero-title {
+        font-size: 1.5rem;
+    }
+    
+    .content-card {
+        width: 120px;
+    }
+    
+    .content-rows {
+        padding: 1rem 0.5rem;
+    }
+    
+    .content-grid {
+        padding: 1rem 0.5rem;
+    }
+    
+    .content-grid-items {
+        grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+        gap: 0.75rem;
+    }
+}
+
