@@ -1,38 +1,53 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+  <script type="module" crossorigin src="/assets/polyfills-CwKPUTvV.js"></script>
+
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>IPTV Web Player</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
-    
+    <link rel="icon"
+        href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+    <meta name="description"
+        content="Modern IPTV Web Player for Live TV, Movies and Series. Enjoy responsive, high-quality streaming in your browser.">
+
+    <!-- Prefetch/Preconnect to speed up cross-origin requests -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net">
+
     <!-- External Dependencies -->
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest" defer></script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js"></script>
-  <script type="module" crossorigin src="/assets/index-BNO9X2LT.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-h8Sw-CUj.css">
+    <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js" defer></script>
+  <script type="module" crossorigin src="/assets/index-DIJJDO6g.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-k4kCm4bc.css">
+  <script type="module">import.meta.url;import("_").catch(()=>1);(async function*(){})().next();if(location.protocol!="file:"){window.__vite_is_modern_browser=true}</script>
+  <script type="module">!function(){if(window.__vite_is_modern_browser)return;console.warn("vite: loading legacy chunks, syntax error above and the same error below should be ignored");var e=document.getElementById("vite-legacy-polyfill"),n=document.createElement("script");n.src=e.src,n.onload=function(){System.import(document.getElementById('vite-legacy-entry').getAttribute('data-src'))},document.body.appendChild(n)}();</script>
 </head>
+
 <body>
-    <!-- Top Navigation Bar -->
+    <!-- Top Navigation Bar - Netflix Style -->
     <nav class="top-nav" id="top-nav">
         <div class="top-nav-left">
-            <button id="menu-toggle-btn" class="menu-toggle">☰</button>
+            <button id="menu-toggle-btn" class="menu-toggle" aria-label="Menu">☰</button>
             <h1 class="top-nav-logo">IPTV</h1>
         </div>
         <div class="top-nav-center">
-            <button class="top-nav-tab" data-category="all">Browse</button>
+            <button class="top-nav-tab active" data-category="all">Home</button>
         </div>
         <div class="top-nav-right">
-            <button id="search-toggle-btn" class="search-toggle">🔍</button>
+            <button id="search-toggle-btn" class="search-toggle" aria-label="Search">🔍</button>
             <div id="status-text" class="status-text">Ready</div>
         </div>
     </nav>
 
     <!-- HTTPS Warning Banner -->
-    <div id="https-banner" style="display: none; background: linear-gradient(90deg, #f59e0b, #d97706); padding: 0.75rem 1rem; text-align: center; font-size: 0.875rem; color: #000; margin-top: 70px;">
-        ⚠️ <strong>HTTPS Mode:</strong> Browser playback unavailable. Use VLC or IINA with the <strong>M3U Playlist URL</strong> below for streaming.
-        <button onclick="copyToClipboard(window.location.origin + '/playlist.m3u')" style="margin-left: 1rem; padding: 0.25rem 0.75rem; background: #000; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 0.75rem;">
+    <div id="https-banner"
+        style="display: none; background: linear-gradient(90deg, #f59e0b, #d97706); padding: 0.75rem 1rem; text-align: center; font-size: 0.875rem; color: #000; margin-top: 70px;">
+        ⚠️ <strong>HTTPS Mode:</strong> Browser playback unavailable. Use VLC or IINA with the <strong>M3U Playlist
+            URL</strong> below for streaming.
+        <button onclick="copyToClipboard(window.location.origin + '/playlist.m3u')" aria-label="Copy M3U playlist URL"
+            style="margin-left: 1rem; padding: 0.25rem 0.75rem; background: #000; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 0.75rem;">
             📋 Copy M3U URL
         </button>
     </div>
@@ -46,7 +61,7 @@
         <aside class="sidebar" id="sidebar">
             <div class="sidebar-header">
                 <h2>Menu</h2>
-                <button id="sidebar-close-btn" class="sidebar-close">✕</button>
+                <button id="sidebar-close-btn" class="sidebar-close" aria-label="Close sidebar">✕</button>
             </div>
             <div class="sidebar-tabs">
                 <button class="tab-btn active" data-tab="live">📺 Live TV</button>
@@ -68,17 +83,18 @@
                 <video class="hero-video" id="hero-video" muted autoplay loop></video>
                 <div class="hero-content">
                     <h1 class="hero-title" id="hero-title">Welcome</h1>
+                    <div class="hero-meta" id="hero-meta"></div>
                     <p class="hero-description" id="hero-description">Select a channel to start watching</p>
                     <div class="hero-actions">
                         <button class="hero-btn hero-play-btn" id="hero-play-btn">
                             <span class="hero-btn-icon">▶</span> Play
                         </button>
                         <button class="hero-btn hero-info-btn" id="hero-info-btn">
-                            <span class="hero-btn-icon">ℹ</span> Info
+                            <span class="hero-btn-icon">ℹ</span> More Info
                         </button>
                     </div>
                 </div>
-                <button class="hero-volume-btn" id="hero-volume-btn">🔇</button>
+                <button class="hero-volume-btn" id="hero-volume-btn" aria-label="Toggle hero video volume">🔇</button>
             </div>
 
             <!-- Content Rows (Netflix-style) -->
@@ -88,17 +104,68 @@
 
     <!-- Video Overlay (Full Screen) -->
     <div class="video-overlay" id="video-overlay">
-        <button class="video-overlay-close" id="video-overlay-close">✕</button>
+        <button class="video-overlay-close" id="video-overlay-close" aria-label="Close video player">✕</button>
+        <div class="video-overlay-controls">
+            <button id="subtitle-btn" class="subtitle-btn" title="Subtitles" style="display: none;">
+                CC <span id="subtitle-quota-badge" class="quota-badge"></span>
+            </button>
+        </div>
         <div class="video-overlay-player">
             <video id="video-player-overlay" controls autoplay></video>
+        </div>
+    </div>
+
+    <!-- Subtitle Modal -->
+    <div class="subtitle-modal" id="subtitle-modal">
+        <div class="subtitle-modal-content">
+            <button class="subtitle-modal-close" id="subtitle-close" aria-label="Close subtitle modal">✕</button>
+
+            <h3>Subtitles</h3>
+
+            <div class="modal-controls">
+                <select id="subtitle-language" class="language-select">
+                    <option value="en">English</option>
+                    <option value="es">Spanish</option>
+                    <option value="fr">French</option>
+                    <option value="de">German</option>
+                    <option value="it">Italian</option>
+                    <option value="pt">Portuguese</option>
+                    <option value="ru">Russian</option>
+                    <option value="ar">Arabic</option>
+                    <option value="hi">Hindi</option>
+                    <option value="zh">Chinese</option>
+                    <option value="ja">Japanese</option>
+                    <option value="ko">Korean</option>
+                </select>
+                <button id="subtitle-search" class="search-btn">Search</button>
+            </div>
+
+            <div id="subtitle-quota"
+                style="text-align: right; margin-bottom: 1rem; font-size: 0.875rem; color: var(--text-dim);"></div>
+
+            <div class="subtitle-results" id="subtitle-results">
+                <p class="no-results">Select a language and click Search to find subtitles</p>
+            </div>
+
+            <div class="subtitle-sync">
+                <label>Sync offset: <span id="sync-value">0.0s</span></label>
+                <input type="range" id="sync-offset" min="-10" max="10" step="0.5" value="0">
+                <p>Adjust timing if subtitles are out of sync</p>
+            </div>
+
+            <div class="modal-actions">
+                <button id="subtitle-remove" class="remove-btn">Remove Subtitles</button>
+                <button id="subtitle-modal-close" class="close-btn">Close</button>
+            </div>
         </div>
     </div>
 
     <!-- Search Overlay -->
     <div class="search-overlay" id="search-overlay">
         <div class="search-overlay-header">
-            <input type="text" id="search-overlay-input" placeholder="Search for channels or content..." class="search-overlay-input">
-            <button id="search-overlay-close" class="search-overlay-close">✕</button>
+            <input type="text" id="search-overlay-input" placeholder="Search for channels or content..."
+                class="search-overlay-input">
+            <button id="search-overlay-close" class="search-overlay-close" aria-label="Close search">✕</button>
         </div>
         <div class="search-overlay-results" id="search-overlay-results"></div>
     </div>
@@ -106,13 +173,13 @@
     <!-- Mini Player -->
     <div class="mini-player" id="mini-player">
         <video id="mini-player-video" muted></video>
-        <button class="mini-player-close" id="mini-player-close">✕</button>
+        <button class="mini-player-close" id="mini-player-close" aria-label="Close mini player">✕</button>
     </div>
 
     <!-- Episode Modal (for TV Series) -->
     <div class="episode-modal" id="episode-modal">
         <div class="episode-modal-content">
-            <button class="episode-modal-close" id="episode-modal-close">✕</button>
+            <button class="episode-modal-close" id="episode-modal-close" aria-label="Close episode modal">✕</button>
             <div class="episode-modal-header">
                 <h2 id="episode-modal-title">Select Episode</h2>
             </div>
@@ -121,5 +188,9 @@
         </div>
     </div>
 
+  <script nomodule>!function(){var e=document,t=e.createElement("script");if(!("noModule"in t)&&"onbeforeload"in t){var n=!1;e.addEventListener("beforeload",(function(e){if(e.target===t)n=!0;else if(!e.target.hasAttribute("nomodule")||!n)return;e.preventDefault()}),!0),t.type="module",t.src=".",e.head.appendChild(t),t.remove()}}();</script>
+  <script nomodule crossorigin id="vite-legacy-polyfill" src="/assets/polyfills-legacy--4adcxbU.js"></script>
+  <script nomodule crossorigin id="vite-legacy-entry" data-src="/assets/index-legacy-CotPdspH.js">System.import(document.getElementById('vite-legacy-entry').getAttribute('data-src'))</script>
 </body>
+
 </html>

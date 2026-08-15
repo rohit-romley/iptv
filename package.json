@@ -2,13 +2,26 @@
   "name": "iptv-web-player",
   "version": "1.0.0",
   "description": "IPTV Web Player with Netflix-style UI",
+  "author": "IPTV",
   "scripts": {
     "dev": "vite",
+    "dev:local": "npx concurrently -n BACKEND,FRONTEND -c cyan,magenta \"node server.js\" \"vite\"",
+    "dev:network": "npx concurrently -n BACKEND,FRONTEND -c cyan,magenta \"node server.js\" \"vite --host\"",
+    "serve:network": "npm run build && cross-env NODE_ENV=production node server.js",
     "build": "vite build",
     "preview": "vite preview",
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test tests/**/*.test.cjs",
+    "test:unit": "node --test tests/unit/**/*.test.cjs",
+    "test:integration": "node --test tests/integration/**/*.test.cjs",
+    "package:windows-portable": "bash packaging/windows-portable/build-portable.sh",
+    "build:electron": "node scripts/build-electron.js",
+    "build:electron:win": "node scripts/build-electron.js --platform win",
+    "build:electron:mac": "node scripts/build-electron.js --platform mac",
+    "build:electron:linux": "node scripts/build-electron.js --platform linux"
   },
   "dependencies": {
+    "better-sqlite3": "^11.8.1",
     "dotenv": "^16.6.1",
     "express": "^4.18.2",
     "hls.js": "^1.5.3",
@@ -16,6 +29,13 @@
     "swiper": "^11.0.5"
   },
   "devDependencies": {
+    "@electron/rebuild": "^3.7.0",
+    "@vitejs/plugin-legacy": "^5.4.3",
+    "cross-env": "^10.1.0",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0",
+    "puppeteer": "^24.34.0",
+    "terser": "^5.46.2",
     "vite": "^5.0.0"
   }
 }

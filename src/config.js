@@ -85,6 +85,7 @@ export const CONFIG = {
 
   // Browser Capabilities
   CAPABILITIES: {
+    IS_ELECTRON: typeof window !== 'undefined' && !!window.electronAPI,
     HLS_SUPPORT: (() => {
       const video = document.createElement('video');
       return video.canPlayType('application/vnd.apple.mpegurl') !== '';
@@ -115,4 +116,3 @@ export const CONFIG = {
 export const { API, PAGINATION, STORAGE, LIMITS, VIDEO, UI, FEATURES, IS_HTTPS, CAPABILITIES, LOGGING } = CONFIG;
 
 export default CONFIG;
-

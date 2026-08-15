@@ -2,7 +2,7 @@
 
 @media (max-width: 768px) {
     .top-nav {
-        padding: 0 1rem;
+        padding: 0 4%;
         height: 60px;
     }
 
@@ -10,7 +10,7 @@
         font-size: 1.25rem;
     }
     
-    .top-nav-tabs {
+    .top-nav-center {
         display: none;
     }
 
@@ -30,43 +30,42 @@
     }
 
     .hero-banner {
-        min-height: 300px;
+        min-height: 56.25vw;
         max-height: 60vh;
     }
 
-    .hero-banner-title,
     .hero-title {
-        font-size: 2rem;
+        font-size: 1.75rem;
+        max-width: 90%;
     }
 
-    .hero-banner-description,
     .hero-description {
-        font-size: 0.9rem;
+        font-size: 0.875rem;
         line-height: 1.4;
+        max-width: 90%;
+        -webkit-line-clamp: 2;
     }
 
-    .hero-banner-content,
     .hero-content {
-        padding: 2rem 1rem 1.5rem;
+        padding: 0 4% 12% 4%;
     }
     
-    .hero-banner-actions,
     .hero-actions {
-        flex-direction: column;
-        width: 100%;
+        flex-direction: row;
+        gap: 0.5rem;
     }
     
     .hero-play-btn,
     .hero-info-btn {
-        width: 100%;
-        justify-content: center;
+        padding: 0.625rem 1.25rem;
+        font-size: 0.875rem;
     }
     
     .hero-volume-btn {
-        width: 32px;
-        height: 32px;
-        bottom: 25%;
-        right: 1rem;
+        width: 36px;
+        height: 36px;
+        bottom: 12%;
+        right: 4%;
     }
 
     .content-card {
@@ -78,7 +77,8 @@
     }
 
     .content-rows {
-        padding: 1.5rem 1rem;
+        padding: 0 4% 4% 4%;
+        margin-top: -8%;
     }
     
     .content-row {
@@ -86,7 +86,7 @@
     }
     
     .content-row-title {
-        font-size: 1.25rem;
+        font-size: 1rem;
     }
 
     .content-grid {

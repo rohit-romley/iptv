@@ -1,16 +1,63 @@
-/* CSS Custom Properties */
+/* CSS Custom Properties - Netflix Design System */
 :root {
-    --bg-dark: #141414;
-    --bg-card: #1f1f1f;
-    --bg-hover: #2a2a2a;
-    --accent: #E50914;
-    --accent-glow: rgba(229, 9, 20, 0.3);
-    --text: #ffffff;
-    --text-dim: #b3b3b3;
-    --border: #2f2f2f;
-    --success: #46d369;
-    --error: #e87c03;
+    /* Netflix Colors */
     --netflix-red: #E50914;
-    --netflix-black: #141414;
+    --netflix-black: #000000;
+    --netflix-dark: #141414;
+    --netflix-dark-gray: #2F2F2F;
+    --netflix-light-gray: #808080;
+    --netflix-white: #FFFFFF;
+    
+    /* Background Colors */
+    --bg-dark: #141414;
+    --bg-darker: #000000;
+    --bg-card: #2F2F2F;
+    --bg-hover: #3F3F3F;
+    --bg-overlay: rgba(0, 0, 0, 0.75);
+    
+    /* Accent Colors */
+    --accent: #E50914;
+    --accent-hover: #F40612;
+    --accent-glow: rgba(229, 9, 20, 0.4);
+    
+    /* Text Colors */
+    --text: #FFFFFF;
+    --text-dim: #B3B3B3;
+    --text-muted: #808080;
+    
+    /* Border Colors */
+    --border: #2F2F2F;
+    --border-light: #404040;
+    
+    /* Status Colors */
+    --success: #46D369;
+    --error: #E87C03;
+    --warning: #FFA500;
+    
+    /* Spacing (Netflix uses 4px base unit) */
+    --spacing-xs: 4px;
+    --spacing-sm: 8px;
+    --spacing-md: 16px;
+    --spacing-lg: 24px;
+    --spacing-xl: 32px;
+    --spacing-2xl: 48px;
+    
+    /* Typography */
+    --font-family: 'Netflix Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    --font-weight-normal: 400;
+    --font-weight-medium: 500;
+    --font-weight-bold: 700;
+    --font-weight-black: 900;
+    
+    /* Transitions */
+    --transition-fast: 0.15s ease;
+    --transition-base: 0.3s ease;
+    --transition-slow: 0.5s ease;
+    
+    /* Shadows */
+    --shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 8px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 8px 16px rgba(0, 0, 0, 0.5);
+    --shadow-xl: 0 16px 32px rgba(0, 0, 0, 0.6);
 }
 

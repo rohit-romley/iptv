@@ -2,4 +2,30 @@ node_modules/
 .env
 .DS_Store
 *.log
+release/
+packaging/windows-portable/app.env.local
+packaging/windows-portable/.tmp/
 
+# Electron build outputs
+electron/dist/
+electron/out/
+config.json
+
+# Penetration testing files (sensitive)
+pentest/
+
+# Local caches / secrets-adjacent
+db/*.db
+db/*.db-*
+!db/.gitkeep
+
+# Bulky local artifacts (not source)
+AWSCLIV2.pkg
+.kilo/
+ui-screenshots/
+ui-screenshots-final/
+ui-screenshots-focused/
+ui-inspection*.png
+ui-verification.png
+ui-*-report.json
+localhost_*.json

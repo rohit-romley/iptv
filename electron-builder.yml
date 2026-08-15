@@ -1,0 +1,54 @@
+appId: com.iptv.webplayer
+productName: IPTV Web Player
+
+directories:
+  output: release
+  buildResources: electron/build
+
+files:
+  - dist/**/*
+  - services/**/*
+  - electron/**/*
+  - config.json
+  - package.json
+  - server.js
+
+extraMetadata:
+  main: electron/main.js
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  executableName: "IPTV Web Player Neo"
+  artifactName: "IPTV Web Player Neo Setup ${version}-${arch}.${ext}"
+  icon: electron/build/icon.ico
+
+mac:
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+  icon: electron/build/icon.icns
+  category: public.app-category.video
+
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+  icon: electron/build/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  guid: "9f635b59-7f8e-4f58-9ea9-c843b0b0cf3e"
+  uninstallDisplayName: "IPTV Web Player Neo"
+  shortcutName: "IPTV Web Player Neo"
+  include: electron/build/installer.nsh
+
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "**/better-sqlite3/**"
+  - "**/server.js"
+  - "**/services/**"
+  - "**/node_modules/**"

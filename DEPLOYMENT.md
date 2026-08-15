@@ -120,7 +120,7 @@ Where `XXXXX` is a random ID assigned by Render.
 1. Check environment variables are set correctly
 2. Verify `NODE_ENV=production` is set
 3. Ensure `dist/` folder was included in git commit
-4. Check logs for authentication errors with IPTV provider
+4. Check logs for authentication errors with the owner's Stalker portal
 
 ### Static Files Not Loading
 
@@ -189,6 +189,16 @@ These must be set in Render dashboard (not in code):
 STB_MAC=10:27:BE:25:91:8D
 STB_SERIAL_NUMBER=3A8D8DADFAEB1
 STB_DEVICE_ID=36D02408B0C4209F71663A0C9047264988A2AA5B769305652B69F73DA475FCC2
+
+# Optional: Subtitle Support (OpenSubtitles API)
+# Get your key from: https://www.opensubtitles.com/en/consumers
+OPENSUBTITLES_API_KEY=your_api_key_here
+SUBTITLE_DEFAULT_LANGUAGE=en
+
+# Optional: Rating Service API Keys
+OMDB_API_KEY=your_omdb_key
+TMDB_API_KEY=your_tmdb_key
+TMDB_READ_TOKEN=your_tmdb_token
 
 # Public config (already in render.yaml)
 NODE_ENV=production

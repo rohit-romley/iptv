@@ -2,6 +2,13 @@
 
 A lightweight proxy server that handles Stalker Portal authentication and serves fresh-token URLs for IPTV streaming.
 
+## Ownership
+
+**Owner: Rohit Romley.** Owns everything end-to-end — both the backend and the frontend:
+
+- **Backend**: Stalker Portal (`tv.kiwi4k.me`), streaming services, related infrastructure
+- **Frontend**: Physical STB (TVIP s605), device credentials, and this web proxy/player
+
 ## Features
 
 - 🔐 **Automatic Authentication** - Handles handshake and token management
@@ -26,6 +33,20 @@ npm start
 # Open browser
 open http://localhost:3000
 ```
+
+### Windows Portable Zip (Node + Chrome)
+
+```bash
+# 1) Copy baked config template and fill real provider values
+cp packaging/windows-portable/app.env.example packaging/windows-portable/app.env.local
+
+# 2) Build portable package + zip
+npm run package:windows-portable
+```
+
+Output:
+- `release/IPTVProxyPortable-v20.18.3-win-x64/`
+- `release/IPTVProxyPortable-v20.18.3-win-x64.zip`
 
 ### Deploy to Render (Free)
 

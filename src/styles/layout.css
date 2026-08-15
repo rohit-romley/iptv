@@ -1,24 +1,25 @@
 /* Layout - Top Nav, Sidebar, Main Structure */
 
-/* Top Navigation Bar (Netflix-style) */
+/* Top Navigation Bar - Netflix Style */
 .top-nav {
     position: fixed;
     top: 0;
     left: 0;
     right: 0;
-    height: 70px;
-    background: rgba(0, 0, 0, 0.7);
+    height: 68px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.7) 0%, rgba(0, 0, 0, 0.4) 100%);
     backdrop-filter: blur(10px);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 2rem;
+    padding: 0 4%;
     z-index: 1000;
-    transition: background 0.3s;
+    transition: background var(--transition-base);
 }
 
 .top-nav.scrolled {
     background: rgba(0, 0, 0, 0.95);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 .top-nav-left {
@@ -30,16 +31,22 @@
 .top-nav-logo {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
-    font-size: 1.75rem;
-    font-weight: 800;
+    font-size: 1.5rem;
+    font-weight: 900;
     color: var(--netflix-red);
     cursor: pointer;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.03em;
+    text-decoration: none;
+    transition: transform var(--transition-fast);
+    font-family: 'Inter', sans-serif;
 }
 
-.top-nav-menu-btn,
-.top-nav-search-btn {
+.top-nav-logo:hover {
+    transform: scale(1.05);
+}
+
+.menu-toggle,
+.search-toggle {
     background: none;
     border: none;
     color: var(--text);
@@ -47,39 +54,41 @@
     cursor: pointer;
     padding: 0.5rem;
     border-radius: 4px;
-    transition: background 0.2s;
+    transition: background var(--transition-fast), transform var(--transition-fast);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
 }
 
-.top-nav-menu-btn:hover,
-.top-nav-search-btn:hover {
+.menu-toggle:hover,
+.search-toggle:hover {
     background: rgba(255, 255, 255, 0.1);
+    transform: scale(1.1);
 }
 
 .top-nav-right {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    gap: 1.5rem;
 }
 
-.top-nav-status {
+.status-text {
     font-size: 0.75rem;
     color: var(--text-dim);
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    font-weight: 400;
+    letter-spacing: 0.02em;
 }
 
-.top-nav-status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--success);
-}
-
-/* Category Tabs */
-.top-nav-tabs {
+/* Category Tabs - Netflix Style */
+.top-nav-center {
     display: flex;
-    gap: 1.5rem;
+    align-items: center;
+    gap: 1.25rem;
     margin-left: 2rem;
 }
 
@@ -87,12 +96,15 @@
     background: none;
     border: none;
     color: var(--text-dim);
-    font-size: 0.9rem;
-    font-weight: 500;
+    font-size: 0.875rem;
+    font-weight: 400;
     cursor: pointer;
     padding: 0.5rem 0;
     position: relative;
-    transition: color 0.2s;
+    transition: color var(--transition-fast);
+    font-family: 'Inter', sans-serif;
+    text-transform: none;
+    letter-spacing: 0;
 }
 
 .top-nav-tab:hover {
@@ -101,7 +113,7 @@
 
 .top-nav-tab.active {
     color: var(--text);
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .top-nav-tab.active::after {
@@ -110,9 +122,9 @@
     bottom: 0;
     left: 0;
     right: 0;
-    height: 3px;
+    height: 2px;
     background: var(--netflix-red);
-    border-radius: 2px 2px 0 0;
+    border-radius: 1px;
 }
 
 /* Main Layout - Full Width Netflix Style */
@@ -120,24 +132,25 @@
     display: flex;
     flex-direction: column;
     min-height: 100vh;
-    padding-top: 70px; /* Account for fixed top nav */
+    padding-top: 70px;
+    /* Account for fixed top nav */
 }
 
-/* Sidebar - Collapsible Netflix Style */
+/* Sidebar - Netflix Style */
 .sidebar {
     position: fixed;
     left: -280px;
-    top: 70px;
+    top: 68px;
     width: 280px;
-    height: calc(100vh - 70px);
-    background: var(--bg-card);
+    height: calc(100vh - 68px);
+    background: var(--netflix-black);
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     overflow: hidden;
     z-index: 999;
-    transition: left 0.3s ease;
-    box-shadow: 2px 0 10px rgba(0, 0, 0, 0.5);
+    transition: left var(--transition-base);
+    box-shadow: 4px 0 16px rgba(0, 0, 0, 0.6);
 }
 
 .sidebar.open {
@@ -240,7 +253,8 @@
     flex: 1;
     overflow-y: auto;
     overflow-x: hidden;
-    min-height: 0; /* Important for flex children with overflow */
+    min-height: 0;
+    /* Important for flex children with overflow */
 }
 
 /* Custom Scrollbar for Sidebar */
@@ -264,6 +278,8 @@
 /* Channel List */
 .channel-list {
     padding: 0.5rem;
+    /* Ensure proper scrolling within sidebar-content */
+    min-height: 0;
 }
 
 /* Content Area - Full Width */
@@ -273,27 +289,32 @@
     width: 100%;
 }
 
-/* Content Rows (Netflix-style) - Full Width */
+/* Content Rows - Netflix Style */
 .content-rows {
-    padding: 3rem 4%;
+    padding: 0 4% 4% 4%;
     width: 100%;
     max-width: 100%;
+    margin-top: -60px;
+    position: relative;
+    z-index: 5;
 }
 
 .content-row {
-    margin-bottom: 3.5rem;
+    margin-bottom: 2.5rem;
 }
 
 .content-row-title {
-    font-size: 1.5rem;
-    font-weight: 700;
-    margin-bottom: 1.25rem;
+    font-size: clamp(1rem, 1.4vw, 1.5rem);
+    font-weight: 600;
+    margin-bottom: 0.75rem;
     color: var(--text);
     letter-spacing: -0.01em;
+    font-family: 'Inter', sans-serif;
+    padding-left: 0;
+    animation: fadeIn 0.5s ease;
 }
 
 /* Legacy header (hidden) */
 .header {
     display: none;
 }
-

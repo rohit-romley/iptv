@@ -15,8 +15,17 @@ class VodState {
     this.currentSeason = null;
     this.categoryCache = {}; // Cache movies by category
     
-    this.pagination = {
-      categoryId: null,
+    this.pagination = this._createDefaultPagination();
+    
+    logger.state.info('VOD state initialized');
+  }
+
+  /**
+   * Create a default pagination object with proper Set for loadingPages
+   */
+  _createDefaultPagination(categoryId = null) {
+    return {
+      categoryId,
       totalPages: 0,
       loadedPages: 0,
       totalItems: 0,
@@ -24,8 +33,26 @@ class VodState {
       backgroundLoading: false,
       loadingPages: new Set()
     };
+  }
+
+  /**
+   * Restore pagination from cached data, ensuring loadingPages is a proper Set
+   * JSON.stringify doesn't preserve Sets, so we need to recreate them
+   */
+  _restorePagination(cached, categoryId = null) {
+    if (!cached) {
+      return this._createDefaultPagination(categoryId);
+    }
     
-    logger.state.info('VOD state initialized');
+    return {
+      categoryId: cached.categoryId || categoryId,
+      totalPages: cached.totalPages || 0,
+      loadedPages: cached.loadedPages || 0,
+      totalItems: cached.totalItems || 0,
+      hasMore: cached.hasMore || false,
+      backgroundLoading: false, // Always reset this on restore
+      loadingPages: new Set() // Always create a fresh Set (cached Set becomes {} via JSON)
+    };
   }
 
   async loadCategories(useCache = true) {
@@ -112,7 +139,7 @@ class VodState {
         currentVodCategory: category
       }, 'vodState.loadMoviesInCategory.memCache');
 
-      this.pagination = { ...memCached.pagination };
+      this.pagination = this._restorePagination(memCached.pagination, category.id);
       this.viewMode = 'movies';
 
       return memCached.movies;
@@ -133,15 +160,12 @@ class VodState {
           currentVodCategory: category
         }, 'vodState.loadMoviesInCategory.storageCache');
 
-        this.pagination = cached.pagination || {
-          categoryId: category.id,
-          totalPages: 0,
-          loadedPages: 1,
-          totalItems: cached.data.length,
-          hasMore: false,
-          backgroundLoading: false,
-          loadingPages: new Set()
-        };
+        this.pagination = this._restorePagination(cached.pagination, category.id);
+        // If no cached pagination, set defaults based on cached data
+        if (!cached.pagination) {
+          this.pagination.loadedPages = 1;
+          this.pagination.totalItems = cached.data.length;
+        }
 
         // Store in memory cache too
         this.categoryCache[category.id] = {
@@ -164,15 +188,7 @@ class VodState {
     }
 
     // Reset pagination
-    this.pagination = {
-      categoryId: category.id,
-      totalPages: 0,
-      loadedPages: 0,
-      totalItems: 0,
-      hasMore: false,
-      backgroundLoading: false,
-      loadingPages: new Set()
-    };
+    this.pagination = this._createDefaultPagination(category.id);
 
     this.viewMode = 'movies';
 
@@ -456,13 +472,24 @@ class VodState {
       return seasons;
 
     } catch (error) {
-      logger.state.error('Failed to load seasons', {
-        seriesId: series.id,
-        error: {
-          message: error.message,
-          stack: error.stack
-        }
-      });
+      // "This is not a series" is expected behavior for movies, not an error
+      const isExpectedError = error.message && error.message.includes('This is not a series');
+      
+      if (isExpectedError) {
+        logger.state.debug('Item is not a series', { 
+          seriesId: series.id,
+          seriesName: series.name 
+        });
+      } else {
+        logger.state.error('Failed to load seasons', {
+          seriesId: series.id,
+          error: {
+            message: error.message,
+            stack: error.stack
+          }
+        });
+      }
+      
       throw error;
     }
   }
@@ -565,15 +592,7 @@ class VodState {
     this.viewMode = 'categories';
     this.currentSeries = null;
     this.currentSeason = null;
-    this.pagination = {
-      categoryId: null,
-      totalPages: 0,
-      loadedPages: 0,
-      totalItems: 0,
-      hasMore: false,
-      backgroundLoading: false,
-      loadingPages: new Set()
-    };
+    this.pagination = this._createDefaultPagination();
 
     store.setState({
       vodCategories: [],

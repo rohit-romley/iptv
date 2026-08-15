@@ -29,6 +29,24 @@ class ApiService {
     }
   }
 
+  /**
+   * Extract error message from response body
+   * @param {Response} response - Fetch response object
+   * @returns {Promise<string>} Error message
+   */
+  async getErrorMessage(response) {
+    let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+    try {
+      const errorData = await response.json();
+      if (errorData.error) {
+        errorMessage = errorData.error;
+      }
+    } catch (e) {
+      // If parsing fails, use the default error message
+    }
+    return errorMessage;
+  }
+
   async fetchChannels(page = 1, limit = 50) {
     logger.api.info('Fetching channels', { page, limit });
     const timer = logger.startTimer(`fetchChannels(page=${page})`);
@@ -153,7 +171,8 @@ class ApiService {
       const response = await this.request(`/api/vod/${seriesId}/seasons`);
       
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const errorMessage = await this.getErrorMessage(response);
+        throw new Error(errorMessage);
       }
       
       const data = await response.json();
@@ -167,13 +186,22 @@ class ApiService {
       return data;
     } catch (error) {
       timer.end({ error: true });
-      logger.api.error('Failed to fetch seasons', {
-        seriesId,
-        error: {
-          message: error.message,
-          stack: error.stack
-        }
-      });
+      
+      // "This is not a series" is expected behavior for movies, not an error
+      const isExpectedError = error.message && error.message.includes('This is not a series');
+      
+      if (isExpectedError) {
+        logger.api.debug('Item is not a series', { seriesId });
+      } else {
+        logger.api.error('Failed to fetch seasons', {
+          seriesId,
+          error: {
+            message: error.message,
+            stack: error.stack
+          }
+        });
+      }
+      
       throw error;
     }
   }
@@ -186,7 +214,8 @@ class ApiService {
       const response = await this.request(`/api/vod/${seriesId}/seasons/${seasonId}/episodes`);
       
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const errorMessage = await this.getErrorMessage(response);
+        throw new Error(errorMessage);
       }
       
       const data = await response.json();
@@ -265,12 +294,20 @@ class ApiService {
     return url;
   }
 
-  getVodUrl(vodId, seasonId = null, episodeId = null) {
+  getVodUrl(vodId, seasonId = null, episodeId = null, pin = null) {
     let url = `${this.baseUrl}/vod/${vodId}`;
+    let params = [];
     if (seasonId && episodeId) {
-      url += `?season_id=${seasonId}&episode_id=${episodeId}`;
+      params.push(`season_id=${seasonId}`);
+      params.push(`episode_id=${episodeId}`);
     }
-    logger.api.debug('Generated VOD URL', { vodId, seasonId, episodeId, url });
+    if (pin) {
+      params.push(`pin=${encodeURIComponent(pin)}`);
+    }
+    if (params.length > 0) {
+      url += `?${params.join('&')}`;
+    }
+    logger.api.debug('Generated VOD URL', { vodId, seasonId, episodeId, pin, url });
     return url;
   }
 
