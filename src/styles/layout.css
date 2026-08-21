@@ -299,11 +299,34 @@
     z-index: 5;
 }
 
+.content-rows.hero-hidden {
+    /* Cancel the home-row -60px pull-up. Use padding (not margin) so the
+       Back + title row stays below the 68px sticky nav after scroll-to-top:
+       margin leaves the box when the content is scrolled to the viewport top. */
+    margin-top: 0;
+    padding-top: calc(68px + 1.5rem);
+}
+
+.content-rows.hero-hidden .content-row-title,
+.content-rows.hero-hidden .section-header {
+    scroll-margin-top: 68px;
+}
+
 .content-row {
     margin-bottom: 2.5rem;
+    overflow: visible;
+    position: relative;
+    z-index: 1;
+}
+
+.content-row:hover {
+    z-index: 40;
 }
 
 .content-row-title {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
     font-size: clamp(1rem, 1.4vw, 1.5rem);
     font-weight: 600;
     margin-bottom: 0.75rem;
@@ -312,6 +335,11 @@
     font-family: 'Inter', sans-serif;
     padding-left: 0;
     animation: fadeIn 0.5s ease;
+}
+
+.content-row-title .back-button {
+    margin-bottom: 0;
+    flex-shrink: 0;
 }
 
 /* Legacy header (hidden) */

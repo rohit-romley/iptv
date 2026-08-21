@@ -28,6 +28,9 @@
         </div>
         <div class="top-nav-center">
             <button class="top-nav-tab active" data-category="all">Home</button>
+            <button class="top-nav-tab" data-category="movies">Movies</button>
+            <button class="top-nav-tab" data-category="series">Series</button>
+            <button class="top-nav-tab" data-category="my-list">My List</button>
         </div>
         <div class="top-nav-right">
             <button id="search-toggle-btn" class="search-toggle" aria-label="Search">🔍</button>
@@ -100,12 +103,31 @@
     <div class="video-overlay" id="video-overlay">
         <button class="video-overlay-close" id="video-overlay-close" aria-label="Close video player">✕</button>
         <div class="video-overlay-controls">
-            <button id="subtitle-btn" class="subtitle-btn" title="Subtitles" style="display: none;">
+            <div id="video-player-title" class="video-player-title" aria-live="polite"></div>
+            <button id="subtitle-btn" class="subtitle-btn" title="Subtitles" hidden style="display: none;">
                 CC <span id="subtitle-quota-badge" class="quota-badge"></span>
             </button>
         </div>
         <div class="video-overlay-player">
-            <video id="video-player-overlay" controls autoplay></video>
+            <video id="video-player-overlay" autoplay playsinline></video>
+            <div class="video-transport" id="video-transport">
+                <div class="video-transport-progress">
+                    <input type="range" id="video-seek" class="video-seek" min="0" max="0" value="0" step="0.1" aria-label="Seek">
+                </div>
+                <div class="video-transport-row">
+                    <button type="button" id="video-play-pause" class="video-transport-btn" aria-label="Play" title="Play">▶</button>
+                    <div class="video-volume-group">
+                        <button type="button" id="video-mute" class="video-transport-btn" aria-label="Mute" title="Mute">🔊</button>
+                        <input type="range" id="video-volume" class="video-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+                    </div>
+                    <div class="video-time-group">
+                        <span id="video-current-time" class="video-time">0:00</span>
+                        <span class="video-time-sep">/</span>
+                        <span id="video-duration" class="video-time">0:00</span>
+                    </div>
+                    <button type="button" id="video-next-episode" class="video-next-episode" hidden aria-label="Next episode" title="Next episode">Next</button>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -150,6 +172,31 @@
             <div class="modal-actions">
                 <button id="subtitle-remove" class="remove-btn">Remove Subtitles</button>
                 <button id="subtitle-modal-close" class="close-btn">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Detail overlay (More Info) -->
+    <div class="detail-overlay" id="detail-overlay" hidden>
+        <div class="detail-overlay-backdrop" id="detail-overlay-backdrop"></div>
+        <div class="detail-overlay-panel" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+            <button class="detail-overlay-close" id="detail-overlay-close" aria-label="Close details">✕</button>
+            <div class="detail-overlay-hero">
+                <div class="detail-overlay-backdrop-image" id="detail-backdrop"></div>
+                <div class="detail-overlay-hero-content">
+                    <h2 class="detail-overlay-title" id="detail-title"></h2>
+                    <div class="detail-overlay-meta" id="detail-meta"></div>
+                    <div class="detail-overlay-cast" id="detail-cast" hidden></div>
+                    <p class="detail-overlay-description" id="detail-description"></p>
+                    <div class="detail-overlay-actions">
+                        <button class="hero-btn hero-play-btn" id="detail-play-btn">
+                            <span class="hero-btn-icon">▶</span> Play
+                        </button>
+                        <button class="hero-btn hero-info-btn" id="detail-list-btn">
+                            <span class="hero-btn-icon">+</span> My List
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

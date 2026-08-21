@@ -1,0 +1,133 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const MAIN_JS_PATH = path.resolve(__dirname, '../../src/main.js');
+
+function read(filePath) {
+  return fs.readFileSync(filePath, 'utf8');
+}
+
+function extractMethod(source, methodName) {
+  const asyncStart = source.indexOf('\n  async ' + methodName + '(');
+  const syncStart = source.indexOf('\n  ' + methodName + '(');
+  const start = asyncStart !== -1 ? asyncStart + 1 : (syncStart !== -1 ? syncStart + 1 : -1);
+  if (start === -1) return null;
+  const brace = source.indexOf('{', start);
+  if (brace === -1) return null;
+  let depth = 0;
+  for (let i = brace; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+const signalLostSearchHit = {
+  id: '2001',
+  name: 'Signal Lost',
+  type: 'vod',
+  screenshot_uri: '/screenshots/demo/signal-lost.jpg',
+  logo: '/screenshots/demo/signal-lost.jpg',
+  year: '2022',
+  category_name: 'Sci-Fi',
+  description: 'A coastal radio station keeps broadcasting after the mainland goes silent.'
+};
+
+const ironCircuitSearchHit = {
+  id: '1003',
+  name: 'Iron Circuit',
+  type: 'vod',
+  screenshot_uri: '/screenshots/demo/iron-circuit.jpg',
+  logo: '/screenshots/demo/iron-circuit.jpg',
+  year: '2024',
+  category_name: 'Action',
+  description: 'A retired mechanic is forced back onto an illegal street-racing grid.'
+};
+
+const seasonTile = {
+  id: '2102',
+  name: 'Season 2',
+  season_number: 2,
+  is_season: true,
+  video_id: '2001'
+};
+
+const episodeTile = {
+  id: '3106',
+  name: 'Night Watch',
+  series_number: 2,
+  is_episode: true
+};
+
+test('activating a VOD/series search result opens the title, not leftover season/episode playback', async () => {
+  const { resolveVodClickAction } = await import('../../src/utils/vod-click.js');
+
+  for (const leftoverMode of ['seasons', 'episodes', 'movies', 'categories']) {
+    assert.equal(
+      resolveVodClickAction(signalLostSearchHit, leftoverMode),
+      'open-title',
+      `Signal Lost search hit must open as a title from leftover viewMode=${leftoverMode}`
+    );
+    assert.equal(
+      resolveVodClickAction(ironCircuitSearchHit, leftoverMode),
+      'open-title',
+      `Iron Circuit search hit must open as a title from leftover viewMode=${leftoverMode}`
+    );
+  }
+
+  assert.notEqual(
+    resolveVodClickAction(signalLostSearchHit, 'episodes'),
+    'play-episode',
+    'Search series must not be treated as the current season episode (that path hits adult PIN on empty file-list)'
+  );
+  assert.notEqual(
+    resolveVodClickAction(ironCircuitSearchHit, 'seasons'),
+    'open-season',
+    'Search movie must not be treated as a season tile'
+  );
+  assert.notEqual(
+    resolveVodClickAction(ironCircuitSearchHit, 'episodes'),
+    'play-live',
+    'Normal VOD search hits must not route to channel/create_link playback'
+  );
+});
+
+test('season and episode tiles still drill in when viewMode matches', async () => {
+  const { resolveVodClickAction } = await import('../../src/utils/vod-click.js');
+
+  assert.equal(resolveVodClickAction(seasonTile, 'seasons'), 'open-season');
+  assert.equal(resolveVodClickAction(episodeTile, 'episodes'), 'play-episode');
+  assert.equal(resolveVodClickAction(seasonTile, 'movies'), 'open-title');
+});
+
+test('handleVodItemClick uses title routing for catalog/search items and never playChannel', () => {
+  const source = read(MAIN_JS_PATH);
+  const handle = extractMethod(source, 'handleVodItemClick');
+  assert.ok(handle, 'handleVodItemClick must exist');
+  assert.match(handle, /resolveVodClickAction/);
+  assert.equal(handle.includes('playChannel'), false, 'VOD title clicks must not invoke playChannel');
+  assert.match(handle, /loadSeriesSeasons/);
+});
+
+test('search overlay VOD activation resets leftover drill-down then opens the title', () => {
+  const search = extractMethod(read(MAIN_JS_PATH), 'handleSearchOverlay');
+  assert.ok(search, 'handleSearchOverlay must exist');
+  assert.match(search, /handleVodItemClick\(movie\)/);
+  assert.match(
+    search,
+    /goBackToMovies|prepareTitleOpen|setViewMode\(\s*['"]movies['"]\s*\)/,
+    'Search must clear leftover seasons/episodes view before opening a title'
+  );
+  const vodBranchStart = search.indexOf("type === 'vod'");
+  const liveBranchStart = search.indexOf("type === 'live'");
+  assert.ok(vodBranchStart !== -1 && liveBranchStart > vodBranchStart, 'search must branch VOD vs live');
+  const vodBranch = search.slice(vodBranchStart, liveBranchStart);
+  assert.equal(vodBranch.includes('playChannel'), false, 'VOD search results must not fall through to playChannel');
+  assert.match(vodBranch, /handleVodItemClick\(movie\)/);
+  assert.match(vodBranch, /goBackToMovies/);
+});

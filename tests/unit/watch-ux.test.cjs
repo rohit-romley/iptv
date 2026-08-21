@@ -1,0 +1,179 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const MAIN_JS_PATH = path.resolve(__dirname, '../../src/main.js');
+const STORAGE_JS_PATH = path.resolve(__dirname, '../../src/services/storage.js');
+const LAYOUT_CSS_PATH = path.resolve(__dirname, '../../src/styles/layout.css');
+
+function read(filePath) {
+  return fs.readFileSync(filePath, 'utf8');
+}
+
+function extractMethod(source, methodName) {
+  const asyncStart = source.indexOf('\n  async ' + methodName + '(');
+  const syncStart = source.indexOf('\n  ' + methodName + '(');
+  const start = asyncStart !== -1 ? asyncStart + 1 : (syncStart !== -1 ? syncStart + 1 : -1);
+  if (start === -1) return null;
+  const brace = source.indexOf('{', start);
+  if (brace === -1) return null;
+  let depth = 0;
+  for (let i = brace; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+test('Home all-rows prepend Continue Watching from persisted VOD watch history', () => {
+  const method = extractMethod(read(MAIN_JS_PATH), 'loadVodHomeRows');
+  assert.ok(method, 'loadVodHomeRows must exist');
+  assert.match(method, /getWatchHistory\s*\(/);
+  assert.match(method, /ENABLE_WATCH_HISTORY/);
+  assert.match(method, /buildContinueWatchingRow\s*\(/);
+  assert.match(method, /continue-watching/);
+  const builder = read(path.resolve(__dirname, '../../src/services/continue-watching.js'));
+  assert.match(builder, /Continue Watching/);
+  const continueIdx = method.indexOf('continue-watching');
+  const myListIdx = method.indexOf("movieGroups['my-list']");
+  assert.ok(continueIdx !== -1 && myListIdx !== -1 && continueIdx < myListIdx, 'Continue Watching must be prepended before My List');
+});
+
+test('Play writes existing VOD item fields to watch history', () => {
+  const source = read(MAIN_JS_PATH);
+  const record = extractMethod(source, 'recordWatchHistory');
+  assert.ok(record, 'recordWatchHistory must exist');
+  assert.match(record, /screenshot_uri/);
+  assert.match(record, /category_name/);
+  assert.equal(record.includes('poster'), false);
+  assert.equal(record.includes('is_series'), false);
+  const handle = extractMethod(source, 'handleVodItemClick');
+  assert.match(handle, /this\.recordWatchHistory\(item/);
+  const playVod = extractMethod(source, 'playVod');
+  assert.match(playVod, /this\.recordWatchHistory\(movie/);
+  const playEpisode = extractMethod(source, 'playEpisode');
+  assert.match(playEpisode, /this\.recordWatchHistory\(series/);
+});
+
+test('Playback resume persists and restores position for VOD and episodes', () => {
+  const source = read(MAIN_JS_PATH);
+  assert.match(source, /ENABLE_PLAYBACK_RESUME/);
+  assert.match(source, /getPlaybackPosition\s*\(/);
+  assert.match(source, /setPlaybackPosition\s*\(/);
+  const playVod = extractMethod(source, 'playVod');
+  const playEpisode = extractMethod(source, 'playEpisode');
+  const close = extractMethod(source, 'closeVideoOverlay');
+  assert.match(playVod, /getPlaybackPosition|restorePlaybackPosition/);
+  assert.match(playEpisode, /getPlaybackPosition|restorePlaybackPosition/);
+  assert.match(close, /setPlaybackPosition|persistPlaybackPosition/);
+});
+
+test('Series click drills into seasons as a row then episodes play the clicked episode', () => {
+  const source = read(MAIN_JS_PATH);
+  const handle = extractMethod(source, 'handleVodItemClick');
+  assert.match(handle, /loadSeriesSeasons/);
+  assert.match(handle, /loadSeasonEpisodes/);
+  assert.match(handle, /playEpisode/);
+  const seasons = extractMethod(source, 'renderSeasonsList');
+  assert.ok(seasons, 'renderSeasonsList must exist');
+  assert.match(seasons, /setHeroVisible\(false\)/);
+  assert.match(seasons, /renderContentRows/);
+  const setHero = extractMethod(source, 'setHeroVisible');
+  assert.match(setHero, /scrollTo\s*\(\s*0/);
+  const playEpisode = extractMethod(source, 'playEpisode');
+  assert.match(playEpisode, /season_id=\$\{season\.id\}/);
+  assert.match(playEpisode, /episode_id=\$\{episode\.id\}/);
+});
+
+test('Search result click opens the matched VOD title via handleVodItemClick', () => {
+  const search = extractMethod(read(MAIN_JS_PATH), 'handleSearchOverlay');
+  assert.ok(search, 'handleSearchOverlay must exist');
+  assert.match(search, /globalSearch/);
+  assert.match(search, /handleVodItemClick\(movie\)/);
+  assert.match(search, /search-result-item/);
+});
+
+test('My List persist uses storageService localStorage keys', () => {
+  const main = read(MAIN_JS_PATH);
+  const storage = read(STORAGE_JS_PATH);
+  assert.match(storage, /iptv_my_list/);
+  assert.match(storage, /iptv_watch_history/);
+  assert.match(storage, /iptv_playback_positions/);
+  assert.match(storage, /addToMyList\s*\(/);
+  assert.match(storage, /getMyList\s*\(/);
+  assert.match(main, /toggleMyList/);
+  assert.match(main, /storageService\.addToMyList/);
+  assert.match(main, /storageService\.getMyList/);
+  const home = extractMethod(main, 'loadVodHomeRows');
+  assert.match(home, /getMyList\s*\(/);
+});
+
+function cssRuleBody(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = css.match(new RegExp(escaped + '\\s*\\{([^}]+)\\}'));
+  return match ? match[1] : null;
+}
+
+function cssDecl(body, prop) {
+  const match = body && body.match(new RegExp(prop + '\\s*:\\s*([^;]+);'));
+  return match ? match[1].trim() : null;
+}
+
+function clearsStickyNav(value) {
+  if (!value) return false;
+  if (/calc\([^)]*(?:68px|70px)/.test(value)) return true;
+  const px = value.match(/^(\d+(?:\.\d+)?)px$/);
+  if (px && Number(px[1]) >= 68) return true;
+  const rem = value.match(/^(\d+(?:\.\d+)?)rem$/);
+  if (rem && Number(rem[1]) >= 4.25) return true;
+  return false;
+}
+
+test('Hero-hidden series header stays fully below the sticky top nav after scroll', () => {
+  const css = read(LAYOUT_CSS_PATH);
+  const nav = cssRuleBody(css, '.top-nav');
+  assert.ok(nav, 'top-nav rule must exist');
+  assert.match(nav, /position:\s*fixed/);
+  assert.match(nav, /height:\s*68px/);
+
+  const rows = cssRuleBody(css, '.content-rows.hero-hidden');
+  assert.ok(rows, 'series drill-in must use .content-rows.hero-hidden');
+  const marginTop = cssDecl(rows, 'margin-top');
+  assert.ok(marginTop, 'hero-hidden must override the home-row negative pull-up');
+  assert.equal(marginTop.startsWith('-'), false, 'hero-hidden must not pull the Back header under the nav');
+
+  // Margin scrolls away when the content box is brought to the top of the
+  // viewport. Padding (or a back-header top offset) must clear the 68px nav.
+  const title = cssRuleBody(css, '.content-rows.hero-hidden .content-row-title');
+  const header = cssRuleBody(css, '.content-rows.hero-hidden .section-header');
+  const pad = cssDecl(rows, 'padding-top');
+  const titleOffset = title && (cssDecl(title, 'padding-top') || cssDecl(title, 'top') || cssDecl(title, 'scroll-margin-top'));
+  const headerOffset = header && (cssDecl(header, 'padding-top') || cssDecl(header, 'top') || cssDecl(header, 'scroll-margin-top'));
+  assert.ok(
+    clearsStickyNav(pad) || clearsStickyNav(titleOffset) || clearsStickyNav(headerOffset),
+    `seasons/episodes content or back-header needs >= 68px top padding/offset so Back + title stay below the sticky nav (padding-top=${pad})`
+  );
+});
+
+
+test('loadVodHomeRows builds Continue Watching via buildContinueWatchingRow', () => {
+  const source = read(MAIN_JS_PATH);
+  assert.match(source, /buildContinueWatchingRow/);
+  const method = extractMethod(source, 'loadVodHomeRows');
+  assert.match(method, /buildContinueWatchingRow\s*\(/);
+});
+
+test('closeVideoOverlay rebuilds Home rows after playback so Continue Watching can appear', () => {
+  const source = read(MAIN_JS_PATH);
+  const close = extractMethod(source, 'closeVideoOverlay');
+  assert.ok(close, 'closeVideoOverlay must exist');
+  assert.match(
+    close,
+    /loadVodHomeRows|refreshVodHomeAfterPlayback/,
+    'Closing the player must reload Home rows; otherwise Continue Watching stays stale'
+  );
+});

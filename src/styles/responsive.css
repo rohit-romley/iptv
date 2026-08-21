@@ -80,6 +80,11 @@
         padding: 0 4% 4% 4%;
         margin-top: -8%;
     }
+
+    .content-rows.hero-hidden {
+        margin-top: 0;
+        padding-top: calc(60px + 1rem);
+    }
     
     .content-row {
         margin-bottom: 2rem;
