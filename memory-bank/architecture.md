@@ -80,13 +80,17 @@ Video CDN (HLS streams with token auth)
 
 ## Request Flow Details
 
+### Demo catalog short-circuit
+When `DEMO_CATALOG=1`, `apiRequest()` returns `services/demo-portal.js` envelopes instead of calling the live `load.php`. Existing `/api/*` and stream helpers keep the same parsers. Portal objects stay field-faithful (`screenshot_uri`/`logo` are host-relative; `is_series` is added later only if `detect_series=true`).
+
 ### API Request Pipeline (`apiRequest()`)
-1. Append `JsHttpRequest=1-xml` to query params (CRITICAL: always required by portal)
-2. Rate limiting delay: 500ms between requests
-3. Set exact headers matching TVIP s605 device (User-Agent, X-User-Agent, Cookie, etc.)
-4. Accept both HTTP 200 and 206 as success (portal returns 206)
-5. On 429 (rate limit): exponential backoff (30s, 60s, 90s)
-6. On other errors: retry up to 3 times with 1s, 2s, 3s delays
+1. If `DEMO_CATALOG` is on, return fixture `{js:...}` and skip the live portal
+2. Append `JsHttpRequest=1-xml` to query params (CRITICAL: always required by portal)
+3. Rate limiting delay: 500ms between requests
+4. Set exact headers matching TVIP s605 device (User-Agent, X-User-Agent, Cookie, etc.)
+5. Accept both HTTP 200 and 206 as success (portal returns 206)
+6. On 429 (rate limit): exponential backoff (30s, 60s, 90s)
+7. On other errors: retry up to 3 times with 1s, 2s, 3s delays
 
 ### HLS Manifest Handling
 - For `.m3u8` responses, proxy rewrites relative URLs to absolute

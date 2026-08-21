@@ -49,3 +49,12 @@ test('Card click path still routes through handleVodItemClick', () => {
     'Card click handler must call this.handleVodItemClick(movie)'
   );
 });
+
+test('Preview My List and More Info buttons use existing portal item fields', () => {
+  const source = fs.readFileSync(MAIN_JS_PATH, 'utf8');
+  assert.equal(source.includes("classList.contains('my-list')"), true);
+  assert.equal(source.includes("classList.contains('more-info')"), true);
+  assert.equal(source.includes('openDetailOverlay'), true);
+  assert.equal(source.includes('toggleMyList'), true);
+  assert.equal(source.includes('alert(info)'), false);
+});

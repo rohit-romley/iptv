@@ -22,6 +22,7 @@
 | `TMDB_API_KEY` | (none) | TMDB API key (fallback ratings) |
 | `TMDB_READ_TOKEN` | (none) | TMDB read access token (alternative to API key) |
 | `OPENSUBTITLES_API_KEY` | (none) | OpenSubtitles API key for subtitles |
+| `DEMO_CATALOG` | (off) | Set to `1`/`true` to short-circuit `apiRequest()` with portal-shaped dummy `load.php` envelopes. Live STB vars are optional. |
 
 ## Runtime Configuration (server.js CONFIG object)
 

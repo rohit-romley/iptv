@@ -32,6 +32,8 @@ M3U playlist for movies AND series episodes.
 - Episode URLs: `{baseUrl}/vod/{seriesId}?season_id={seasonId}&episode_id={episodeId}`
 - Can be slow due to series hierarchy fetching
 
+With `DEMO_CATALOG=1`, these endpoints keep the same JSON shapes. The portal client is short-circuited to fixture `load.php` envelopes; `is_series` is still added only when `detect_series=true`.
+
 ## Content API Endpoints
 
 ### `GET /api/channels`

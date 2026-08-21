@@ -1,5 +1,9 @@
 # Key Patterns & Lessons Learned
 
+## Demo Catalog (`DEMO_CATALOG=1`)
+
+When the live portal is unreachable (for example cloud IPs get 403), set `DEMO_CATALOG=1`. `apiRequest()` returns the same `{js:...}` envelopes as Stalker `load.php` from `services/demo-portal.js`. `/api/*` parsers are unchanged. Portal list items must not invent `poster` or `is_series` — `is_series` is added only when `detect_series=true`.
+
 ## Stalker Portal API Patterns
 
 ### Always Include `JsHttpRequest=1-xml`

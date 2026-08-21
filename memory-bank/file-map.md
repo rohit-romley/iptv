@@ -15,6 +15,7 @@
 
 | File | Purpose |
 |------|---------|
+| `demo-portal.js` | DEMO_CATALOG load.php fixtures (`{js:...}` envelopes, portal fields only) |
 | `rating-service.js` | OMDb/TMDB rating fetching with caching |
 | `rating-cache.js` | SQLite cache for ratings (`db/ratings.db`) |
 | `series-cache.js` | SQLite cache for series hierarchy (`db/series.db`) |
@@ -82,7 +83,7 @@ Each has `-shm` and `-wal` journal files.
 
 | File/Directory | Purpose |
 |----------------|---------|
-| `public/` | Static files served in dev mode |
+| `public/` | Extra static files copied by Vite (do not put a second `index.html` here) |
 | `pentest/` | Security testing scripts |
 | `packaging/windows-portable/` | Windows portable zip builder |
 

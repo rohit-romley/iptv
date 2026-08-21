@@ -50,6 +50,9 @@ User Request -> Proxy -> STB Portal (Stalker Middleware)
   (Proxy is NOT in the video path)
 ```
 
+## Demo catalog
+Set `DEMO_CATALOG=1` to browse a portal-shaped dummy catalog when the live Stalker portal returns 403 from cloud IPs. The portal client (`apiRequest`) is short-circuited; `/api/*` shapes stay the same.
+
 ## Project Status
 - Active development with extensive documentation (10+ .md files)
 - Has debug/diagnostic endpoints for pentesting

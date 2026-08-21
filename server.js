@@ -19,6 +19,7 @@ const path = require('path');
 require('dotenv').config(); // Load environment variables from .env file
 const remoteCommands = require('./services/remote-commands');
 const tvDebugLog = require('./services/tv-debug-log');
+const demoPortal = require('./services/demo-portal');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -42,6 +43,11 @@ app.use((req, res, next) => {
 const isMainModule = require.main === module;
 
 function validateEnvVars() {
+    if (demoPortal.isDemoCatalogEnabled()) {
+        console.log('[CONFIG] DEMO_CATALOG is on — live STB credentials are optional');
+        return true;
+    }
+
     const requiredEnvVars = ['STB_HOSTNAME', 'STB_MAC', 'STB_SERIAL_NUMBER', 'STB_DEVICE_ID'];
     const missingVars = requiredEnvVars.filter(varName => !process.env[varName]);
     if (missingVars.length > 0) {
@@ -51,6 +57,7 @@ function validateEnvVars() {
         });
         console.error('\n💡 For local development: Create a .env file (see .env.example)');
         console.error('💡 For production: Set these in Render.com dashboard (see DEPLOYMENT.md)');
+        console.error('💡 Or set DEMO_CATALOG=1 to browse a portal-shaped dummy catalog');
         return false;
     }
     return true;
@@ -167,6 +174,11 @@ function getHeaders() {
 // =============================================================================
 
 async function apiRequest(params, retries = 3) {
+    // Demo short-circuit: same load.php type/action envelopes, no live portal.
+    if (demoPortal.isDemoCatalogEnabled()) {
+        return demoPortal.handleLoadPhp(params);
+    }
+
     const queryString = new URLSearchParams({
         ...params,
         'JsHttpRequest': '1-xml'  // CRITICAL: Always required
@@ -826,17 +838,19 @@ async function createVodStreamUrl(movieId, pin = '0000') {
 // For development: either serve the refactored source files directly or use Vite
 // For production: serve the built 'dist' folder
 const isDev = process.env.NODE_ENV !== 'production';
+const distDir = path.join(__dirname, 'dist');
+const distIndexExists = require('fs').existsSync(path.join(distDir, 'index.html'));
 
-if (isDev) {
-    console.log('[DEV] Development mode');
+if (!isDev || distIndexExists) {
+    console.log(isDev
+        ? '[DEV] Serving built UI from dist (run npm run build to refresh)'
+        : '[PROD] Serving from dist folder');
+    app.use(express.static(distDir));
+} else {
+    console.log('[DEV] Development mode (no dist/ yet)');
     console.log('[DEV] Option 1: Run "npm run dev" in a separate terminal (Vite on port 5173)');
     console.log('[DEV] Option 2: Or serve files directly from public folder');
-    // Serve public folder directly (for development without Vite)
     app.use(express.static(path.join(__dirname, 'public')));
-} else {
-    console.log('[PROD] Serving from dist folder');
-    // In production, serve built files from dist
-    app.use(express.static(path.join(__dirname, 'dist')));
 }
 
 function getAppShellPath() {
@@ -1376,6 +1390,15 @@ app.get('/api/image', async (req, res) => {
         // Decode URL if encoded
         imageUrl = decodeURIComponent(imageUrl);
 
+        // Demo catalog posters are portal-relative screenshot_uri / logo paths.
+        // Serve generated placeholders instead of fetching STB_HOSTNAME (which 403s).
+        if (demoPortal.isDemoCatalogEnabled() && demoPortal.isDemoImagePath(imageUrl)) {
+            const poster = demoPortal.renderDemoImage(imageUrl);
+            res.set('Content-Type', poster.contentType);
+            res.set('Cache-Control', 'public, max-age=86400');
+            return res.send(poster.body);
+        }
+
         // Construct full URL
         let url;
         try {
@@ -1588,6 +1611,13 @@ app.get('/api/vod/:id/rating', async (req, res) => {
 
         const title = vodItem.name;
         const year = vodItem.year || vodItem.added?.substring(0, 4); // Fallback to added date year
+
+        if (demoPortal.isDemoCatalogEnabled()) {
+            const demoRating = demoPortal.getDemoRating(vodId);
+            if (demoRating) {
+                return res.json(demoRating);
+            }
+        }
 
         console.log(`[RATING API] Fetching rating for: ${title} (${year || 'no year'})`);
 
@@ -2284,6 +2314,9 @@ function startServer(port, callback) {
         console.log(`Server running on ${HOST}:${port}`);
         console.log(`Web UI: http://localhost:${port}`);
         console.log(`M3U Playlist: http://localhost:${port}/playlist.m3u`);
+        if (demoPortal.isDemoCatalogEnabled()) {
+            console.log('DEMO_CATALOG=1 — portal client returns fixture load.php envelopes');
+        }
         console.log('='.repeat(60));
         console.log('');
         console.log('💡 Authentication happens on first request (lazy auth)');

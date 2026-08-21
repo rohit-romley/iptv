@@ -109,6 +109,7 @@ Set these environment variables:
 | `STB_PORT` | 80 | Portal port |
 | `STB_CONTEXT_PATH` | /stalker_portal | Portal context path |
 | `STB_MAC` | 10:27:BE:25:91:8D | MAC address |
+| `DEMO_CATALOG` | (off) | Set to `1` for a portal-shaped dummy catalog when the live portal is unreachable |
 
 ## How It Works
 
