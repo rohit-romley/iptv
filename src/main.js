@@ -41,6 +41,7 @@ class IPTVApp {
     this.currentBrowseFilter = 'all';
     this.currentDetailItem = null;
     this.currentDetailType = null;
+    this.suppressHero = false;
     this.currentPlaybackMode = PLAYBACK_MODES.FALLBACK;
     this.isRemoteController = window.location.pathname === '/remote';
     this.isTvReceiver = !this.isRemoteController;
@@ -509,7 +510,9 @@ class IPTVApp {
     logger.ui.info('Closing video overlay');
     this.hideRemotePlaybackPrompt();
     this.elements.videoOverlay?.classList.remove('active');
-    this.elements.heroBanner?.classList.remove('hidden');
+    if (!this.suppressHero) {
+      this.elements.heroBanner?.classList.remove('hidden');
+    }
     document.body.style.overflow = '';
 
     // Hide subtitle button and remove tracks
@@ -903,6 +906,7 @@ class IPTVApp {
 
   renderContentGrid(category, movies, type) {
     if (!this.elements.contentRows) return;
+    this.setHeroVisible(false);
 
     logger.ui.debug('Rendering content grid', {
       category: category.title,
@@ -1170,13 +1174,19 @@ class IPTVApp {
     }
   }
 
+  setHeroVisible(visible) {
+    this.suppressHero = !visible;
+    this.elements.heroBanner?.classList.toggle('hidden', !visible);
+  }
+
   renderSeasonsList(series, seasons) {
+    this.setHeroVisible(false);
     if (!seasons || seasons.length === 0) {
       this.elements.contentRows.innerHTML = `
         <div class="content-section">
           <div class="section-header">
-            <button class="back-button" id="back-to-movies-btn">← Back to Movies</button>
-            <h2>${series.name}</h2>
+            <button class="back-button" id="back-to-movies-btn">← Back</button>
+            <h2>${this.escapeHtml(series.name)}</h2>
           </div>
           <div class="content-grid">
             <div class="empty-state">
@@ -1191,27 +1201,29 @@ class IPTVApp {
       if (backBtn) {
         backBtn.addEventListener('click', () => {
           vodState.goBackToMovies();
-          const currentCategory = store.getState().currentVodCategory;
-          const movies = store.getState().vodMovies || [];
-          if (currentCategory && movies.length > 0) {
-            this.renderContentGrid(currentCategory, movies, 'vod');
-          }
+          this.loadVodHomeRows(this.currentBrowseFilter || 'all').catch((error) => {
+            logger.ui.error('Failed to return from series', { error: error.message });
+          });
         });
       }
       return;
     }
+    const seasonPoster = series.screenshot_uri || series.logo || '';
+    const seasonPosterUrl = seasonPoster ? imageProxyService.getProxyUrl(seasonPoster) : '';
 
     const seasonCardsHtml = seasons.map(season => `
       <div class="content-card" data-season-id="${season.id}">
         <div class="content-card-inner">
-          <div class="content-card-icon-placeholder season-icon">
+          ${seasonPosterUrl
+            ? `<img src="${seasonPosterUrl}" alt="${this.escapeHtml(season.name)}" loading="lazy">`
+            : `<div class="content-card-icon-placeholder season-icon">
             <svg width="80" height="80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect>
               <polyline points="17 2 12 7 7 2"></polyline>
             </svg>
-          </div>
+          </div>`}
           <div class="content-card-info">
-            <div class="content-card-name">${season.name}</div>
+            <div class="content-card-name">${this.escapeHtml(season.name)}</div>
             <div class="content-card-meta">${season.episode_count || 0} episodes</div>
           </div>
         </div>
@@ -1221,8 +1233,8 @@ class IPTVApp {
     const gridHtml = `
       <div class="content-section">
         <div class="section-header">
-          <button class="back-button" id="back-to-movies-btn">← Back to Movies</button>
-          <h2>${series.name}</h2>
+          <button class="back-button" id="back-to-movies-btn">← Back</button>
+          <h2>${this.escapeHtml(series.name)}</h2>
         </div>
         <div class="content-grid">
           <div class="content-grid-items">
@@ -1239,11 +1251,9 @@ class IPTVApp {
     if (backBtn) {
       backBtn.addEventListener('click', () => {
         vodState.goBackToMovies();
-        const currentCategory = store.getState().currentVodCategory;
-        const movies = store.getState().vodMovies || [];
-        if (currentCategory && movies.length > 0) {
-          this.renderContentGrid(currentCategory, movies, 'vod');
-        }
+        this.loadVodHomeRows(this.currentBrowseFilter || 'all').catch((error) => {
+          logger.ui.error('Failed to return from series', { error: error.message });
+        });
       });
     }
 
@@ -1260,6 +1270,7 @@ class IPTVApp {
   }
 
   renderEpisodesList(series, season, episodes) {
+    this.setHeroVisible(false);
     if (!episodes || episodes.length === 0) {
       this.elements.contentRows.innerHTML = `
         <div class="content-section">
@@ -2482,6 +2493,7 @@ class IPTVApp {
   }
 
   async loadVodHomeRows(filter = 'all') {
+    this.setHeroVisible(true);
     const categories = await vodState.loadCategories();
     this.renderVodCategories(categories);
 
