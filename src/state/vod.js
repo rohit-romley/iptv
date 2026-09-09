@@ -4,6 +4,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { resolveVodListCachePlan } from '../utils/vod-cache.js';
 import { store } from './store.js';
 import { apiService } from '../services/api.js';
 import { storageService } from '../services/storage.js';
@@ -14,7 +15,8 @@ class VodState {
     this.currentSeries = null;
     this.currentSeason = null;
     this.categoryCache = {}; // Cache movies by category
-    
+    this.refreshingCategoryIds = new Set();
+
     this.pagination = this._createDefaultPagination();
     
     logger.state.info('VOD state initialized');
@@ -118,20 +120,75 @@ class VodState {
     }
   }
 
-  async loadMoviesInCategory(category, initialPage = 1, useCache = true) {
+  _writeCategoryCache(categoryId, movies, pagination, timestamp = Date.now()) {
+    this.categoryCache[categoryId] = {
+      movies: Array.isArray(movies) ? [...movies] : [],
+      pagination: { ...pagination },
+      timestamp
+    };
+  }
+
+  _scheduleCategoryRefresh(category, initialPage, options = {}) {
+    const id = String(category.id);
+    if (this.refreshingCategoryIds.has(id)) {
+      return;
+    }
+
+    this.refreshingCategoryIds.add(id);
+    logger.state.info('VOD movies cache is stale, refreshing in background', {
+      categoryId: id
+    });
+
+    this.loadMoviesInCategory(category, initialPage, false, options)
+      .then((movies) => {
+        this._completeCategoryRefresh(id, category, options, movies);
+      })
+      .catch((err) => {
+        this._completeCategoryRefresh(id, category, options, null, err);
+      });
+  }
+
+  _completeCategoryRefresh(categoryId, category, options, movies, error) {
+    this.refreshingCategoryIds.delete(String(categoryId));
+
+    try {
+      if (error) {
+        logger.state.warn('Background refresh failed', { error: error.message });
+      } else if (typeof options.onRefresh === 'function') {
+        options.onRefresh(category, movies);
+      }
+    } finally {
+      if (this.refreshingCategoryIds.size === 0 && typeof options.onRefreshSettled === 'function') {
+        options.onRefreshSettled();
+      }
+    }
+  }
+
+  async loadMoviesInCategory(category, initialPage = 1, useCache = true, options = {}) {
     logger.state.info('Loading movies in category', {
       categoryId: category.id,
       categoryTitle: category.title,
-      initialPage
+      initialPage,
+      preserveViewMode: options.preserveViewMode === true,
+      useCache
     });
 
-    // Check memory cache first (fastest)
-    const memCached = this.categoryCache[category.id];
-    if (memCached) {
+    // Home-row prefetch must not flip seasons/episodes back to movies
+    const shouldSetMoviesView = options.preserveViewMode !== true;
+
+    const plan = resolveVodListCachePlan({
+      useCache,
+      memoryCache: this.categoryCache[category.id] || null,
+      storageCache: useCache ? storageService.getCachedVodMovies(category.id) : null
+    });
+
+    if (plan.source === 'memory') {
+      const memCached = this.categoryCache[category.id];
       logger.state.info('Using in-memory cached category data', {
         categoryId: category.id,
         cachedMovies: memCached.movies.length,
-        cachedPages: memCached.pagination.loadedPages
+        cachedPages: memCached.pagination.loadedPages,
+        refresh: plan.refresh
       });
 
       store.setState({
@@ -140,59 +197,55 @@ class VodState {
       }, 'vodState.loadMoviesInCategory.memCache');
 
       this.pagination = this._restorePagination(memCached.pagination, category.id);
-      this.viewMode = 'movies';
+      if (shouldSetMoviesView) {
+        this.viewMode = 'movies';
+      }
+
+      if (plan.refresh) {
+        this._scheduleCategoryRefresh(category, initialPage, options);
+      }
 
       return memCached.movies;
     }
 
-    // Check localStorage cache (second fastest)
-    if (useCache) {
+    if (plan.source === 'storage') {
       const cached = storageService.getCachedVodMovies(category.id);
-      if (cached && cached.data) {
-        logger.state.info('Using localStorage cached category data', {
-          categoryId: category.id,
-          cachedMovies: cached.data.length,
-          isStale: cached.isStale
-        });
+      logger.state.info('Using localStorage cached category data', {
+        categoryId: category.id,
+        cachedMovies: cached.data.length,
+        isStale: cached.isStale
+      });
 
-        store.setState({
-          vodMovies: cached.data,
-          currentVodCategory: category
-        }, 'vodState.loadMoviesInCategory.storageCache');
+      store.setState({
+        vodMovies: cached.data,
+        currentVodCategory: category
+      }, 'vodState.loadMoviesInCategory.storageCache');
 
-        this.pagination = this._restorePagination(cached.pagination, category.id);
-        // If no cached pagination, set defaults based on cached data
-        if (!cached.pagination) {
-          this.pagination.loadedPages = 1;
-          this.pagination.totalItems = cached.data.length;
-        }
-
-        // Store in memory cache too
-        this.categoryCache[category.id] = {
-          movies: cached.data,
-          pagination: this.pagination
-        };
-
-        this.viewMode = 'movies';
-
-        // If cache is stale, refresh in background
-        if (cached.isStale) {
-          logger.state.info('VOD movies cache is stale, refreshing in background');
-          this.loadMoviesInCategory(category, initialPage, false).catch(err => {
-            logger.state.warn('Background refresh failed', { error: err.message });
-          });
-        }
-
-        return cached.data;
+      this.pagination = this._restorePagination(cached.pagination, category.id);
+      if (!cached.pagination) {
+        this.pagination.loadedPages = 1;
+        this.pagination.totalItems = cached.data.length;
       }
+
+      this._writeCategoryCache(category.id, cached.data, this.pagination, cached.timestamp);
+
+      if (shouldSetMoviesView) {
+        this.viewMode = 'movies';
+      }
+
+      if (plan.refresh) {
+        this._scheduleCategoryRefresh(category, initialPage, options);
+      }
+
+      return cached.data;
     }
 
-    // Reset pagination
     this.pagination = this._createDefaultPagination(category.id);
 
-    this.viewMode = 'movies';
+    if (shouldSetMoviesView) {
+      this.viewMode = 'movies';
+    }
 
-    // Load first page from API
     const movies = await this.loadMoviePages(category, initialPage, 1);
 
     return movies;
@@ -220,11 +273,7 @@ class VodState {
           currentVodCategory: category
         }, 'vodState.loadMoviePages.first');
 
-        // Cache first page in memory
-        this.categoryCache[category.id] = {
-          movies: [...movies],
-          pagination: { ...this.pagination }
-        };
+        this._writeCategoryCache(category.id, movies, this.pagination);
 
         // Cache in localStorage
         storageService.setCachedVodMovies(category.id, movies, this.pagination);
@@ -323,11 +372,7 @@ class VodState {
 
       this.pagination.hasMore = this.pagination.loadedPages < this.pagination.totalPages;
 
-      // Update memory cache
-      this.categoryCache[category.id] = {
-        movies: [...uniqueMovies],
-        pagination: { ...this.pagination }
-      };
+      this._writeCategoryCache(category.id, uniqueMovies, this.pagination);
 
       // Update localStorage cache
       storageService.setCachedVodMovies(category.id, uniqueMovies, this.pagination);

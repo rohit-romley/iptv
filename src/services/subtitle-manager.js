@@ -77,25 +77,26 @@ class SubtitleManager {
   }
 
   /**
-   * Show or hide subtitle button based on content type
+   * Show or hide the overlay CC button.
+   * Live is always hidden. Visibility uses both the hidden attribute and
+   * style.display so neither leftover HTML hidden nor CSS display:none wins.
    */
   showButton(show, contentType = null) {
     if (!this.elements.subtitleBtn) return;
 
-    // Only show for VOD content, not live TV
-    if (show && contentType && contentType === 'live') {
-      this.elements.subtitleBtn.style.display = 'none';
-      return;
+    const btn = this.elements.subtitleBtn;
+    const shouldShow = Boolean(show) && contentType !== 'live';
+
+    if (shouldShow) {
+      btn.removeAttribute('hidden');
+      btn.style.display = 'inline-flex';
+      this.fetchQuota();
+    } else {
+      btn.setAttribute('hidden', '');
+      btn.style.display = 'none';
     }
 
-    this.elements.subtitleBtn.style.display = show ? 'inline-flex' : 'none';
-    
-    // Fetch initial quota when showing button
-    if (show) {
-      this.fetchQuota();
-    }
-    
-    logger.debug('Subtitle button visibility', { show, contentType }, 'SUBTITLE');
+    logger.debug('Subtitle button visibility', { show: shouldShow, contentType }, 'SUBTITLE');
   }
 
   /**

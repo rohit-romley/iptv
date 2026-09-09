@@ -7,15 +7,20 @@
 /**
  * Fetch rating for a VOD item
  * @param {string} vodId - VOD content ID
+ * @param {{ title?: string, year?: string|number }} [meta={}]
  * @returns {Promise<object|null>} - Rating data or null
  */
-async function fetchRating(vodId) {
+async function fetchRating(vodId, meta = {}) {
     if (!vodId) {
         return null;
     }
     
     try {
-        const response = await fetch(`/api/vod/${vodId}/rating`);
+        const params = new URLSearchParams();
+        if (meta.title) params.set('title', meta.title);
+        if (meta.year) params.set('year', String(meta.year));
+        const query = params.toString();
+        const response = await fetch(`/api/vod/${vodId}/rating${query ? `?${query}` : ''}`);
         
         // 404 is expected for items without ratings - don't log as error
         if (response.status === 404) {

@@ -37,6 +37,7 @@ A lightweight Node.js proxy server that bridges the owner's Stalker Portal authe
 8. **Image Proxy** - CORS-safe image fetching from the portal (same-domain only)
 9. **Global Search** - Search across VOD and live TV channels
 10. **Windows Portable** - Packaged Node + Chrome zip for non-technical users
+11. **Netflix-style player UX** - Resume playback, Continue Watching row, Most Watched row (portal `sortby=top`), My List view, keyboard shortcuts, player title chrome, next-episode control
 
 ## How It Works (Simplified)
 ```

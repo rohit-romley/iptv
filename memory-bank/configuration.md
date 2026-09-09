@@ -50,6 +50,8 @@ API_ENDPOINT = `${BASE_URL}/server/load.php`
 ## Frontend Configuration (src/config.js)
 
 ```javascript
+CONFIG.API.DEFAULT_VOD_PIN = '0000'  // always attached to VOD/episode stream URLs; UI never prompts
+
 CONFIG.PAGINATION.CHANNELS_PER_PAGE = 50
 CONFIG.PAGINATION.VOD_PER_PAGE = 50
 CONFIG.PAGINATION.LOAD_MORE_THRESHOLD = 0.8  // 80% scroll
@@ -72,22 +74,31 @@ CONFIG.FEATURES = {
     ENABLE_PLAYBACK_RESUME: true,
     ENABLE_HTTPS_WARNING: true,
     ENABLE_BACKGROUND_VIDEO: true,
-    ENABLE_SKELETON_LOADERS: true
+    ENABLE_SKELETON_LOADERS: true,
+    ENABLE_MOST_WATCHED: true
 }
 ```
 
 ## Local Development Setup
 
+Preferred one-command start (backend + Vite together):
+
+```bash
+npm run dev:local
+```
+
+Then open **http://localhost:5173** (Vite UI; API/stream proxied to Express on 3000).
+
 ```bash
 # 1. Create .env file with required variables
 # 2. Install dependencies
 npm install
-# 3. Start backend (Express on port 3000)
-npm start
-# 4. In another terminal, start frontend (Vite on port 5173)
-npm run dev
-# 5. Open http://localhost:5173
+# 3. Alternative: start backend and frontend separately
+npm start          # Express on port 3000
+npm run dev        # Vite on port 5173
 ```
+
+**Local run (2026-08-20):** `npm run dev:local` is running. Express `0.0.0.0:3000`, Vite `http://localhost:5173/` (LAN `http://10.0.0.59:5173/`). `.env` present. Node in this session was v24.15.0 (`.nvmrc` is 20.18.3).
 
 ## Production Deployment (Render.com)
 

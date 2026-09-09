@@ -3,6 +3,7 @@
  * Handles all API requests with logging and error handling
  */
 
+import { CONFIG } from '../config.js';
 import { logger } from '../utils/logger.js';
 
 class ApiService {
@@ -117,14 +118,42 @@ class ApiService {
     }
   }
 
-  async fetchVodMovies(categoryId, page = 1, search = '') {
-    logger.api.info('Fetching VOD movies', { categoryId, page, search });
+  async fetchMostWatched(page = 1) {
+    logger.api.info('Fetching most watched VOD', { page });
+    const timer = logger.startTimer(`fetchMostWatched(page=${page})`);
+
+    try {
+      const response = await this.request(`/api/vod/most-watched?page=${page}`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      const data = await response.json();
+      timer.end({ movieCount: data.movies?.length || 0 });
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch most watched VOD', {
+        page,
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
+  async fetchVodMovies(categoryId, page = 1, search = '', options = {}) {
+    logger.api.info('Fetching VOD movies', { categoryId, page, search, sortby: options.sortby });
     const timer = logger.startTimer(`fetchVodMovies(cat=${categoryId}, page=${page})`);
     
     try {
-      let url = `/api/vod/${categoryId}?page=${page}`;
+      let url = `/api/vod/${encodeURIComponent(categoryId)}?page=${page}`;
       if (search) {
         url += `&search=${encodeURIComponent(search)}`;
+      }
+      if (options.sortby) {
+        url += `&sortby=${encodeURIComponent(options.sortby)}`;
       }
       
       const response = await this.request(url);
@@ -294,9 +323,9 @@ class ApiService {
     return url;
   }
 
-  getVodUrl(vodId, seasonId = null, episodeId = null, pin = null) {
+  getVodUrl(vodId, seasonId = null, episodeId = null, pin = CONFIG.API.DEFAULT_VOD_PIN) {
     let url = `${this.baseUrl}/vod/${vodId}`;
-    let params = [];
+    const params = [];
     if (seasonId && episodeId) {
       params.push(`season_id=${seasonId}`);
       params.push(`episode_id=${episodeId}`);
@@ -307,7 +336,7 @@ class ApiService {
     if (params.length > 0) {
       url += `?${params.join('&')}`;
     }
-    logger.api.debug('Generated VOD URL', { vodId, seasonId, episodeId, pin, url });
+    logger.api.debug('Generated VOD URL', { vodId, seasonId, episodeId, url });
     return url;
   }
 

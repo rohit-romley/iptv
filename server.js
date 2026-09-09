@@ -19,6 +19,7 @@ const path = require('path');
 require('dotenv').config(); // Load environment variables from .env file
 const remoteCommands = require('./services/remote-commands');
 const tvDebugLog = require('./services/tv-debug-log');
+const { resolveVodSortby, sortVodList } = require('./services/vod-sort');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -370,15 +371,16 @@ async function getCategories(type = 'itv') {
     return categories;
 }
 
-async function getVodList(categoryId = '*', page = 1, searchQuery = null) {
+async function getVodList(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
     await authenticate();
 
+    const resolvedSort = resolveVodSortby(sortby);
     const params = {
         type: 'vod',
         action: 'get_ordered_list',
         category: categoryId,
-        sortby: 'added',
-        order: 'desc',  // Try descending order (latest first)
+        sortby: resolvedSort,
+        order: 'desc',
         p: String(page)
     };
 
@@ -390,22 +392,10 @@ async function getVodList(categoryId = '*', page = 1, searchQuery = null) {
     const result = await apiRequest(params);
 
     const js = result?.js || {};
-    let data = js.data || [];
+    const data = sortVodList(js.data || [], resolvedSort);
     const totalItems = js.total_items || 0;
     const maxPageItems = js.max_page_items || 14; // Default from QiTV
     const pageCount = maxPageItems > 0 ? Math.ceil(totalItems / maxPageItems) : 0;
-
-    // Sort by "added" date (descending) to show newest movies first (like QiTV does)
-    // The API sortby='added' doesn't guarantee descending order, so we sort client-side
-    if (data.length > 0) {
-        data = data.sort((a, b) => {
-            const aAdded = a.added || '';
-            const bAdded = b.added || '';
-
-            // Sort descending (latest first) - string comparison works for ISO dates
-            return bAdded.localeCompare(aAdded);
-        });
-    }
 
     return {
         movies: data,
@@ -1468,14 +1458,26 @@ app.get('/api/vod/categories', async (req, res) => {
     }
 });
 
+// API: Portal-wide most watched (sortby=top on all VOD)
+app.get('/api/vod/most-watched', async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const result = await getVodList('*', page, null, 'top');
+        res.json(result);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // API: Get VOD list (with pagination support and series detection)
 app.get('/api/vod/:categoryId', async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const searchQuery = req.query.search || null;
         const detectSeries = req.query.detect_series === 'true'; // Optional: detect which items are series
+        const sortby = resolveVodSortby(req.query.sortby);
 
-        const result = await getVodList(req.params.categoryId, page, searchQuery);
+        const result = await getVodList(req.params.categoryId, page, searchQuery, sortby);
 
         // Optionally detect series for frontend (can be expensive, so make it opt-in)
         if (detectSeries && result.movies && result.movies.length > 0) {
@@ -1545,49 +1547,39 @@ app.get('/api/vod/:seriesId/seasons/:seasonId/episodes', async (req, res) => {
 app.get('/api/vod/:id/rating', async (req, res) => {
     try {
         const vodId = req.params.id;
+        const queryTitle = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+        const queryYear = typeof req.query.year === 'string' ? req.query.year.trim() : '';
 
         console.log(`[RATING API] Request for VOD ${vodId}`);
 
-        // Get VOD item details to extract title and year
-        await authenticate();
+        let title = queryTitle;
+        let year = queryYear || null;
 
-        // Try to get the VOD item from the ordered list
-        const vodResult = await apiRequest({
-            type: 'vod',
-            action: 'get_ordered_list',
-            category: '*',
-            p: '1'
-        });
+        // Prefer the title the UI already has. Portal movie_id lists return
+        // file-track rows like "English /", which must never be used as the query.
+        if (!title) {
+            await authenticate();
 
-        // Search for the specific VOD item in the results
-        const allMovies = vodResult?.js?.data || [];
-        let vodItem = allMovies.find(item => String(item.id) === String(vodId));
+            const vodResult = await apiRequest({
+                type: 'vod',
+                action: 'get_ordered_list',
+                category: '*',
+                p: '1'
+            });
 
-        // If not found in first page, try getting it directly
-        if (!vodItem) {
-            console.log(`[RATING API] VOD ${vodId} not in first page, trying direct fetch...`);
-            // Try to get more details - some portals support movie_id parameter
-            try {
-                const directResult = await apiRequest({
-                    type: 'vod',
-                    action: 'get_ordered_list',
-                    movie_id: vodId,
-                    p: '1'
-                });
-                vodItem = directResult?.js?.data?.[0];
-            } catch (directErr) {
-                console.log(`[RATING API] Direct fetch failed: ${directErr.message}`);
+            const allMovies = vodResult?.js?.data || [];
+            const vodItem = allMovies.find(item => String(item.id) === String(vodId));
+
+            if (vodItem && vodItem.name && String(vodItem.id) === String(vodId)) {
+                title = vodItem.name;
+                year = year || vodItem.year || vodItem.added?.substring(0, 4);
             }
         }
 
-        if (!vodItem) {
-            console.warn(`[RATING API] VOD item ${vodId} not found in portal`);
-            // Return N/A instead of error - rating is optional
+        if (!title) {
+            console.warn(`[RATING API] VOD item ${vodId} has no usable title`);
             return res.json({ rating: 'N/A', provider: null, error: 'Item not found in portal' });
         }
-
-        const title = vodItem.name;
-        const year = vodItem.year || vodItem.added?.substring(0, 4); // Fallback to added date year
 
         console.log(`[RATING API] Fetching rating for: ${title} (${year || 'no year'})`);
 

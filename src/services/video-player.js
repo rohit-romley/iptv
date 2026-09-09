@@ -87,10 +87,11 @@ class VideoPlayer {
     }
   }
 
-  async loadSource(videoElement, sourceUrl) {
+  async loadSource(videoElement, sourceUrl, options = {}) {
     logger.video.info('Loading video source', { url: sourceUrl });
     const timer = logger.startTimer(`loadSource: ${sourceUrl}`);
-    const resumePosition = this.videoElement === videoElement ? this.getCurrentTime() : 0;
+    const requestedStart = Number(options && options.startPosition);
+    const startPosition = Number.isFinite(requestedStart) && requestedStart > 0 ? requestedStart : 0;
 
     await this.destroy();
     this.videoElement = videoElement;
@@ -98,7 +99,7 @@ class VideoPlayer {
 
     try {
       await this.playbackEngine.load(videoElement, sourceUrl, {
-        startPosition: resumePosition
+        startPosition
       });
 
       timer.end({ success: true });

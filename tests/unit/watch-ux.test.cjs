@@ -52,7 +52,11 @@ test('Play writes existing VOD item fields to watch history', () => {
   assert.equal(record.includes('poster'), false);
   assert.equal(record.includes('is_series'), false);
   const handle = extractMethod(source, 'handleVodItemClick');
-  assert.match(handle, /this\.recordWatchHistory\(item/);
+  assert.equal(
+    /this\.recordWatchHistory\(item/.test(handle),
+    false,
+    'Browsing a series title must not write Continue Watching'
+  );
   const playVod = extractMethod(source, 'playVod');
   assert.match(playVod, /this\.recordWatchHistory\(movie/);
   const playEpisode = extractMethod(source, 'playEpisode');
@@ -85,8 +89,7 @@ test('Series click drills into seasons as a row then episodes play the clicked e
   const setHero = extractMethod(source, 'setHeroVisible');
   assert.match(setHero, /scrollTo\s*\(\s*0/);
   const playEpisode = extractMethod(source, 'playEpisode');
-  assert.match(playEpisode, /season_id=\$\{season\.id\}/);
-  assert.match(playEpisode, /episode_id=\$\{episode\.id\}/);
+  assert.match(playEpisode, /getVodUrl\(\s*series\.id,\s*season\.id,\s*episode\.id\s*\)/);
 });
 
 test('Search result click opens the matched VOD title via handleVodItemClick', () => {

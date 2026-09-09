@@ -337,9 +337,28 @@
     animation: fadeIn 0.5s ease;
 }
 
+.content-rows.catalog-ready .content-row-title {
+    animation: none;
+}
+
 .content-row-title .back-button {
     margin-bottom: 0;
     flex-shrink: 0;
+}
+
+.content-row-title .see-all-btn {
+    margin-left: auto;
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    font-size: 0.875rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0.25rem 0.5rem;
+}
+
+.content-row-title .see-all-btn:hover {
+    color: var(--text);
 }
 
 /* Legacy header (hidden) */

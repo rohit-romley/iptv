@@ -16,7 +16,10 @@ export const CONFIG = {
       PLAYLIST: '/playlist.m3u',
       VOD_PLAYLIST: '/vod-playlist.m3u',
       IMAGE_PROXY: '/api/image'
-    }
+    },
+    // Portal adult/parental password. Always sent on VOD/episode stream URLs
+    // so the UI never prompts the owner for a PIN.
+    DEFAULT_VOD_PIN: '0000'
   },
 
   // Pagination Configuration
@@ -77,7 +80,8 @@ export const CONFIG = {
     ENABLE_PLAYBACK_RESUME: true,
     ENABLE_HTTPS_WARNING: true,
     ENABLE_BACKGROUND_VIDEO: true,
-    ENABLE_SKELETON_LOADERS: true
+    ENABLE_SKELETON_LOADERS: true,
+    ENABLE_MOST_WATCHED: true
   },
 
   // Protocol Detection

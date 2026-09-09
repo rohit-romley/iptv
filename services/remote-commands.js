@@ -90,6 +90,10 @@ function sanitizePayload(type, payload = {}) {
       throw new Error('Episode command payload requires seriesId, seasonId, and episodeId');
     }
 
+    if (payload.startFromBeginning === true || payload.startFromBeginning === 'true') {
+      sanitized.startFromBeginning = true;
+    }
+
     return sanitized;
   }
 

@@ -74,6 +74,28 @@ test('remote command queue supports episode playback commands', () => {
   });
 });
 
+test('episode command keeps startFromBeginning as a boolean', () => {
+  const queue = loadFreshQueue();
+
+  const command = queue.enqueueCommand('play-episode', {
+    seriesId: 10,
+    seasonId: 20,
+    episodeId: 30,
+    startFromBeginning: true,
+    unsafe: 'ignored'
+  });
+
+  assert.equal(command.payload.startFromBeginning, true);
+  assert.equal(command.payload.unsafe, undefined);
+
+  const defaultStart = queue.enqueueCommand('play-episode', {
+    seriesId: 10,
+    seasonId: 20,
+    episodeId: 31
+  });
+  assert.equal(defaultStart.payload.startFromBeginning, undefined);
+});
+
 test('remote command queue supports player control commands', () => {
   const queue = loadFreshQueue();
 

@@ -19,11 +19,14 @@ import { PLAYBACK_MODES } from './services/playback-errors.js';
 import { swiperManager } from './utils/swiper-manager.js';
 import { subtitleManager } from './services/subtitle-manager.js';
 import { copyToClipboard, qs, qsa, debounce } from './utils/dom.js';
-import { resolveVodClickAction } from './utils/vod-click.js';
+import { resolveVodClickAction, toSeasonTile, toEpisodeTile } from './utils/vod-click.js';
+import { filterCategoriesForTab, formatCategoryRowTitle, classifyVodCategory, resolveLiveGenreLabel, shouldShowVodSeeAll } from './utils/catalog-filters.js';
+import { patchVodHomeGroups, countVodRowTitles, hydrateVodHomeGroupsFromCache, shouldPaintVodRefresh, shouldRepaintVodHome, toVodGroupList } from './utils/vod-cache.js';
+import { buildMostWatchedRow } from './utils/most-watched.js';
 import { buildMyListView } from './utils/my-list-view.js';
 import { resolveKeyboardShortcut, resolveSeekTarget } from './utils/keyboard-shortcuts.js';
 import { formatPlayerTitle } from './utils/player-title.js';
-import { pickNextEpisode, pickNextSeason } from './utils/next-episode.js';
+import { firstEpisode, pickNextEpisode, pickNextSeason } from './utils/next-episode.js';
 
 // Make copyToClipboard available globally for inline onclick handlers
 window.copyToClipboard = copyToClipboard;
@@ -45,6 +48,12 @@ class IPTVApp {
     this.currentHeroContent = null; // Store current hero content
     this.currentHeroType = null; // Store hero content type ('live' or 'vod')
     this.currentBrowseFilter = 'all';
+    this.vodBrowseLayout = 'rows';
+    this.homeLoadId = 0;
+    this.homeRowsReadyLoadId = 0;
+    this.lastPaintedVodGroups = [];
+    this.lastPaintedGridMovies = [];
+    this.pendingResumePosition = null;
     this.currentDetailItem = null;
     this.currentDetailType = null;
     this.suppressHero = false;
@@ -70,6 +79,7 @@ class IPTVApp {
     this.tvPlaybackActivationOverlay = null;
     this.tvPlaybackActivated = false;
     this.transportSeeking = false;
+    this.positionPersistLocked = false;
 
     this.videoPlayer.setModeChangeHandler((mode, details) => this.updatePlaybackModeState(mode, details));
 
@@ -312,6 +322,7 @@ class IPTVApp {
     this.elements.tabButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === this.currentTab);
     });
+    this.syncHeroPreviewState();
   }
 
   // Sidebar methods
@@ -572,7 +583,7 @@ class IPTVApp {
 
     const currentId = episode.id != null && episode.id !== '' ? episode.id : episode.episode_id;
     const episodes = this.getCachedSeasonEpisodes(season);
-    const sameSeasonNext = pickNextEpisode(episodes, currentId);
+    const sameSeasonNext = pickNextEpisode(episodes, currentId, { currentEpisode: episode });
     if (sameSeasonNext) {
       return { series, season, episode: sameSeasonNext };
     }
@@ -589,7 +600,10 @@ class IPTVApp {
     if (!nextSeason) return null;
 
     const nextSeasonEpisodes = this.getCachedSeasonEpisodes(nextSeason);
-    const crossed = pickNextEpisode(episodes, currentId, { nextSeasonEpisodes });
+    const crossed = pickNextEpisode(episodes, currentId, {
+      nextSeasonEpisodes,
+      currentEpisode: episode
+    });
     if (crossed) {
       return { series, season: nextSeason, episode: crossed };
     }
@@ -625,7 +639,7 @@ class IPTVApp {
           episodes = (data && data.episodes) || [];
         }
         this.cacheSeasonEpisodes(season.id, episodes);
-        episode = episodes[0] || null;
+        episode = firstEpisode(episodes);
       } catch (error) {
         logger.ui.warn('Failed to load next season episodes', { error: error.message });
         this.hideNextEpisodeControl();
@@ -638,7 +652,7 @@ class IPTVApp {
       return;
     }
 
-    await this.playEpisode(series, season, episode);
+    await this.playEpisode(series, season, episode, { startFromBeginning: true });
   }
 
   openVideoOverlay() {
@@ -673,7 +687,9 @@ class IPTVApp {
 
     this.updatePlaybackModeState(PLAYBACK_MODES.FALLBACK, { reason: 'overlay_closed' });
     this.transportSeeking = false;
+    this.pendingResumePosition = null;
     this.syncVideoTransport();
+    this.maybeShowMiniPlayerAfterClose();
     this.refreshVodHomeAfterPlayback();
   }
 
@@ -722,6 +738,10 @@ class IPTVApp {
 
     ['play', 'pause', 'ended', 'loadedmetadata', 'durationchange', 'volumechange'].forEach((eventName) => {
       video.addEventListener(eventName, () => this.syncVideoTransport());
+    });
+
+    video.addEventListener('loadedmetadata', () => {
+      this.applyPendingResume();
     });
 
     video.addEventListener('timeupdate', () => {
@@ -834,6 +854,7 @@ class IPTVApp {
 
   // Mini player methods
   showMiniPlayer() {
+    if (!CONFIG.FEATURES.ENABLE_MINI_PLAYER) return;
     logger.ui.info('Showing mini player');
     this.elements.miniPlayer?.classList.add('active');
   }
@@ -845,6 +866,23 @@ class IPTVApp {
       this.miniVideoPlayer.pause();
       this.miniVideoPlayer.destroy();
     }
+  }
+
+  maybeShowMiniPlayerAfterClose() {
+    if (!CONFIG.FEATURES.ENABLE_MINI_PLAYER) return;
+    const item = this.currentPlaybackCatalogItem || this.currentPlaybackItem;
+    if (!item || this.currentPlaybackItem?.type === 'live') return;
+    const saved = item.id ? storageService.getPlaybackPosition(item.id, this.currentPlaybackItem?.type || 'vod') : null;
+    if (!saved || Number(saved.position) <= 5) return;
+    this.showMiniPlayer();
+    this.elements.miniPlayer?.addEventListener('click', () => {
+      this.hideMiniPlayer();
+      if (this.currentPlaybackItem?.type === 'episode' && this.currentPlaybackSeries) {
+        this.playEpisode(this.currentPlaybackSeries, this.currentPlaybackSeason, this.currentPlaybackEpisode);
+      } else if (this.currentPlaybackCatalogItem) {
+        this.playVod(this.currentPlaybackCatalogItem);
+      }
+    }, { once: true });
   }
 
   // Hero banner
@@ -889,7 +927,7 @@ class IPTVApp {
         this.elements.heroMeta.textContent = 'Loading info...';
       }
 
-      ratingService.fetchRating(content.id).then(ratingData => {
+      ratingService.fetchRating(content.id, { title: content.name, year: content.year }).then(ratingData => {
         let metaHtml = '';
         const year = content.year || '';
         const category = content.category_name || '';
@@ -921,6 +959,8 @@ class IPTVApp {
         this.elements.heroMeta.textContent = '';
       }
     }
+
+    this.syncHeroPreviewState();
 
     logger.ui.debug('Hero banner updated', {
       name,
@@ -973,6 +1013,14 @@ class IPTVApp {
     }
   }
 
+  syncHeroPreviewState() {
+    const video = this.elements.heroVideo;
+    const hasPreview = Boolean(video && (video.currentSrc || video.src));
+    if (this.elements.heroVolumeBtn) {
+      this.elements.heroVolumeBtn.hidden = !hasPreview;
+    }
+  }
+
   // Content rendering
   renderChannels(channels, isSearching) {
     if (!this.elements.channelList) return;
@@ -982,12 +1030,13 @@ class IPTVApp {
       isSearching
     });
 
+    const categories = store.getState().categories || [];
     const html = channels.map(ch => `
       <div class="channel-item" data-id="${ch.id}">
         <div class="channel-icon">📺</div>
         <div class="channel-info">
           <div class="channel-name">${this.escapeHtml(ch.name)}</div>
-          <div class="channel-group">${this.escapeHtml(ch.tv_genre_id || 'TV')}</div>
+          <div class="channel-group">${this.escapeHtml(resolveLiveGenreLabel(ch, categories))}</div>
         </div>
       </div>
     `).join('');
@@ -1069,8 +1118,8 @@ class IPTVApp {
           : (item.description || '');
         const year = item.year || '';
         const genre = type === 'vod'
-          ? (item.category_name || '')
-          : (item.tv_genre_id || '');
+          ? formatCategoryRowTitle(item.category_name || '')
+          : resolveLiveGenreLabel(item, store.getState().categories || []);
 
         return `
           <div class="swiper-slide">
@@ -1110,7 +1159,7 @@ class IPTVApp {
 
       return `
         <div class="content-row" data-row-id="${this.escapeHtml(String(group.id || ''))}">
-          <div class="content-row-title">${this.escapeHtml(group.title)}</div>
+          <div class="content-row-title">${this.escapeHtml(formatCategoryRowTitle(group.title) || group.title)}${type === 'vod' && shouldShowVodSeeAll(group.id) ? `<button type="button" class="see-all-btn" data-category-id="${this.escapeHtml(String(group.id))}">See all</button>` : ''}</div>
           <div class="swiper swiper-${type}-${index}">
             <div class="swiper-wrapper">
               ${slidesHtml}
@@ -1123,6 +1172,16 @@ class IPTVApp {
     }).join('');
 
     this.elements.contentRows.innerHTML = rowsHtml;
+
+    qsa('.see-all-btn[data-category-id]').forEach((btn) => {
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const categoryId = btn.dataset.categoryId;
+        const categories = store.getState().vodCategories || [];
+        const category = categories.find((entry) => String(entry.id) === String(categoryId));
+        if (category) this.handleCategoryClick(category);
+      });
+    });
 
     // Add click handlers
     qsa('.content-card[data-id]').forEach(card => {
@@ -1358,11 +1417,12 @@ class IPTVApp {
     this.currentPlaybackItem = {
       type: 'live',
       title: channel.name || 'Live TV',
-      subtitle: channel.category_name || channel.tv_genre_id || 'Live TV'
+      subtitle: resolveLiveGenreLabel(channel, store.getState().categories || [])
     };
     this.clearEpisodePlayback();
     this.setPlayerChromeTitle(channel.name || '');
     this.hideNextEpisodeControl();
+    subtitleManager.showButton(false, 'live');
     this.reportPlaybackStatus('loading');
     this.openVideoOverlay();
 
@@ -1376,6 +1436,9 @@ class IPTVApp {
     try {
       await this.videoPlayer.loadSource(this.elements.videoPlayerOverlay, streamUrl);
       await this.startVideoPlayback({ title: channel.name || 'Live TV' });
+      if (this.elements.statusText) {
+        this.elements.statusText.textContent = `Live · ${channel.name}`;
+      }
     } catch (error) {
       logger.ui.error('Failed to play channel', {
         channel: channel.name,
@@ -1406,8 +1469,6 @@ class IPTVApp {
       id: item.id,
       name: item.name
     });
-
-    this.recordWatchHistory(item, 'vod');
 
     try {
       // Try to load seasons - if it succeeds, it's a series
@@ -1523,18 +1584,7 @@ class IPTVApp {
       }
       return;
     }
-    const seasonItems = seasons.map((season) => ({
-      id: season.id,
-      name: season.name,
-      screenshot_uri: series.screenshot_uri,
-      logo: series.logo,
-      year: series.year,
-      category_name: series.category_name,
-      description: series.description,
-      overview: series.overview,
-      episode_count: season.episode_count,
-      season_number: season.season_number
-    }));
+    const seasonItems = seasons.map((season) => toSeasonTile(season, series)).filter(Boolean);
 
     this.renderContentRows({
       seasons: {
@@ -1584,17 +1634,7 @@ class IPTVApp {
       return;
     }
 
-    const episodeItems = episodes.map((episode) => ({
-      id: episode.id,
-      name: episode.name || episode.ename || `Episode ${episode.number || ''}`,
-      screenshot_uri: series.screenshot_uri,
-      logo: series.logo,
-      year: series.year,
-      category_name: series.category_name,
-      number: episode.number,
-      ename: episode.ename,
-      episode_id: episode.episode_id
-    }));
+    const episodeItems = episodes.map((episode) => toEpisodeTile(episode, series)).filter(Boolean);
 
     this.renderContentRows({
       episodes: {
@@ -1614,77 +1654,83 @@ class IPTVApp {
     setTimeout(() => swiperManager.initializeSwipers(), 100);
   }
 
-  async playEpisode(series, season, episode, pin = null) {
-    if (this.isRemoteController) {
-      await this.sendRemoteCommand('play-episode', {
-        seriesId: series.id,
-        seriesName: series.name,
-        seriesYear: series.year || '',
-        seasonId: season.id,
-        seasonName: season.name,
-        seasonNumber: season.season_number || season.id,
-        episodeId: episode.id,
-        episodeName: episode.name || episode.ename || `Episode ${episode.number || ''}`,
-        episodeNumber: episode.number || episode.episode_id || ''
-      });
-      return;
-    }
-
-    this.currentPlaybackCatalogItem = series;
-    this.rememberEpisodePlayback(series, season, episode);
-    this.recordWatchHistory(series, 'vod');
-
-    logger.ui.info('Playing episode', {
-      seriesId: series.id,
-      seasonId: season.id,
-      episodeId: episode.id,
-      episodeName: episode.name,
-      hasPin: !!pin
-    });
-
-    this.currentPlaybackItem = {
-      type: 'episode',
-      id: episode.id,
-      title: episode.name || episode.ename || `Episode ${episode.number || ''}`,
-      subtitle: `${series.name || 'Series'} - ${season.name || 'Season'}`
-    };
-    this.setPlayerChromeTitle(formatPlayerTitle({ series, season, episode }));
-    this.updateNextEpisodeControl();
-    this.reportPlaybackStatus('loading');
-    this.openVideoOverlay();
-
-    if (CONFIG.IS_HTTPS) {
-      this.showHttpsPlaybackMessage();
-      return;
-    }
-
-    // Store content metadata for subtitle search
-    subtitleManager.setCurrentContent({
-      type: 'episode',
-      vodId: series.id,
-      title: series.name,
-      year: series.year || null,
-      season: season.season_number || season.id,
-      episode: episode.number || episode.episode_id
-    });
-
-    // Build episode URL with query parameters
-    let streamUrl = `${apiService.baseUrl}/vod/${series.id}?season_id=${season.id}&episode_id=${episode.id}`;
-    if (pin) {
-      streamUrl += `&pin=${encodeURIComponent(pin)}`;
-    }
-
-    logger.ui.debug('Loading episode stream', {
-      series: series.name,
-      season: season.name,
-      episode: episode.name,
-      url: streamUrl
-    });
+  async playEpisode(series, season, episode, options) {
+    options = options || {};
+    this.persistPlaybackPosition();
+    this.positionPersistLocked = true;
 
     try {
+      if (this.isRemoteController) {
+        await this.sendRemoteCommand('play-episode', {
+          seriesId: series.id,
+          seriesName: series.name,
+          seriesYear: series.year || '',
+          seasonId: season.id,
+          seasonName: season.name,
+          seasonNumber: season.season_number || season.id,
+          episodeId: episode.id,
+          episodeName: episode.name || episode.ename || `Episode ${episode.number || ''}`,
+          episodeNumber: episode.number || episode.episode_id || '',
+          startFromBeginning: options.startFromBeginning === true
+        });
+        return;
+      }
+
+      this.currentPlaybackCatalogItem = series;
+      this.rememberEpisodePlayback(series, season, episode);
+      this.recordWatchHistory(series, 'vod');
+
+      logger.ui.info('Playing episode', {
+        seriesId: series.id,
+        seasonId: season.id,
+        episodeId: episode.id,
+        episodeName: episode.name,
+        startFromBeginning: options.startFromBeginning === true
+      });
+
+      this.currentPlaybackItem = {
+        type: 'episode',
+        id: episode.id,
+        title: episode.name || episode.ename || `Episode ${episode.number || ''}`,
+        subtitle: `${series.name || 'Series'} - ${season.name || 'Season'}`
+      };
+      this.setPlayerChromeTitle(formatPlayerTitle({ series, season, episode }));
+      this.updateNextEpisodeControl();
+      this.reportPlaybackStatus('loading');
+      this.openVideoOverlay();
+
+      if (CONFIG.IS_HTTPS) {
+        this.showHttpsPlaybackMessage();
+        return;
+      }
+
+      // Store content metadata for subtitle search
+      subtitleManager.setCurrentContent({
+        type: 'episode',
+        vodId: series.id,
+        title: series.name,
+        year: series.year || null,
+        season: season.season_number || season.id,
+        episode: episode.number || episode.episode_id
+      });
+      subtitleManager.showButton(true, 'vod');
+
+      const streamUrl = apiService.getVodUrl(series.id, season.id, episode.id);
+
+      logger.ui.debug('Loading episode stream', {
+        series: series.name,
+        season: season.name,
+        episode: episode.name,
+        url: streamUrl
+      });
+
       await this.videoPlayer.loadSource(this.elements.videoPlayerOverlay, streamUrl);
       await this.startVideoPlayback({ title: episode.name || episode.ename || 'Episode' });
-      this.restorePlaybackPosition();
+      if (!options.startFromBeginning) {
+        this.restorePlaybackPosition();
+      } else {
+        this.pendingResumePosition = null;
+      }
 
       logger.ui.info('Episode playback started', {
         series: series.name,
@@ -1692,17 +1738,6 @@ class IPTVApp {
         episode: episode.name
       });
     } catch (error) {
-      if (error && error.response && error.response.code === 401) {
-        const userPin = prompt("Adult content verification required. Please enter Server API PIN:");
-        if (userPin) {
-          logger.ui.info('Retrying episode with user PIN');
-          return this.playEpisode(series, season, episode, userPin);
-        } else {
-          this.closeVideoOverlay();
-          return;
-        }
-      }
-
       const errorMsg = error.message || error.details || String(error);
       logger.ui.error('Failed to play episode', {
         series: series.name,
@@ -1711,10 +1746,12 @@ class IPTVApp {
       });
       this.closeVideoOverlay();
       this.showError(`Failed to play "${episode.name}": ${errorMsg}`);
+    } finally {
+      this.positionPersistLocked = false;
     }
   }
 
-  async playVod(movie, pin = null) {
+  async playVod(movie) {
     if (this.isRemoteController) {
       await this.sendRemoteCommand('play-vod', movie);
       return;
@@ -1726,8 +1763,7 @@ class IPTVApp {
 
     logger.ui.info('Playing VOD content', {
       id: movie.id,
-      name: movie.name,
-      hasPin: !!pin
+      name: movie.name
     });
 
     this.currentPlaybackItem = {
@@ -1755,9 +1791,10 @@ class IPTVApp {
       season: null,
       episode: null
     });
+    subtitleManager.showButton(true, 'vod');
 
     // Get the VOD stream URL (for standalone movies)
-    const streamUrl = apiService.getVodUrl(movie.id, null, null, pin);
+    const streamUrl = apiService.getVodUrl(movie.id);
 
     logger.ui.debug('Loading VOD stream', {
       movie: movie.name,
@@ -1773,17 +1810,6 @@ class IPTVApp {
         movie: movie.name
       });
     } catch (error) {
-      if (error && error.response && error.response.code === 401) {
-        const userPin = prompt("Adult content verification required. Please enter Server API PIN:");
-        if (userPin) {
-          logger.ui.info('Retrying VOD with user PIN');
-          return this.playVod(movie, userPin);
-        } else {
-          this.closeVideoOverlay();
-          return;
-        }
-      }
-
       const errorMsg = error.message || error.details || String(error);
       logger.ui.error('Failed to play VOD content', {
         movie: movie.name,
@@ -2061,7 +2087,8 @@ class IPTVApp {
           await this.runRemotePlaybackCommand(() => this.playEpisode(
             { id: command.payload.seriesId, name: command.payload.seriesName, year: command.payload.seriesYear },
             { id: command.payload.seasonId, name: command.payload.seasonName, season_number: command.payload.seasonNumber },
-            { id: command.payload.episodeId, name: command.payload.episodeName, number: command.payload.episodeNumber }
+            { id: command.payload.episodeId, name: command.payload.episodeName, number: command.payload.episodeNumber },
+            { startFromBeginning: command.payload.startFromBeginning === true }
           ));
         }
         break;
@@ -2624,6 +2651,11 @@ class IPTVApp {
   handleCategoryTab(category) {
     logger.ui.info('Category tab clicked', { category });
     this.currentBrowseFilter = category || 'all';
+    if (typeof vodState.goBackToMovies === 'function') {
+      vodState.goBackToMovies();
+    } else if (typeof vodState.setViewMode === 'function') {
+      vodState.setViewMode('categories');
+    }
     this.elements.topNavTabs?.forEach((tab) => {
       tab.classList.toggle('active', tab.dataset.category === this.currentBrowseFilter);
     });
@@ -2645,7 +2677,7 @@ class IPTVApp {
   }
 
   isSeriesCategory(item) {
-    return String(item?.category_name || '').toLowerCase() === 'series';
+    return classifyVodCategory(item?.category_name || '') === 'series';
   }
 
   findRenderedItem(id, type) {
@@ -2720,6 +2752,7 @@ class IPTVApp {
   }
 
   persistPlaybackPosition() {
+    if (this.positionPersistLocked) return;
     if (!CONFIG.FEATURES.ENABLE_PLAYBACK_RESUME) return;
     const item = this.currentPlaybackItem;
     const video = this.elements.videoPlayerOverlay;
@@ -2739,8 +2772,19 @@ class IPTVApp {
     if (!item || !item.id || item.type === 'live') return;
     const saved = storageService.getPlaybackPosition(item.id, item.type);
     if (saved && Number(saved.position) > 5) {
-      this.videoPlayer.seek(Number(saved.position));
+      this.pendingResumePosition = Number(saved.position);
+      this.applyPendingResume();
     }
+  }
+
+  applyPendingResume() {
+    if (this.pendingResumePosition == null) return;
+    const video = this.elements.videoPlayerOverlay;
+    if (!video || this.currentPlaybackItem?.type === 'live') return;
+    if (video.readyState < 1) return;
+    const target = this.pendingResumePosition;
+    this.pendingResumePosition = null;
+    this.videoPlayer.seek(target);
   }
 
   refreshVodHomeAfterPlayback() {
@@ -2893,7 +2937,7 @@ class IPTVApp {
     document.body.style.overflow = 'hidden';
 
     if (type === 'vod' && item.id) {
-      ratingService.fetchRating(item.id).then((ratingData) => {
+      ratingService.fetchRating(item.id, { title: item.name, year: item.year }).then((ratingData) => {
         if (this.currentDetailItem !== item || !this.elements.detailMeta) return;
         this.elements.detailMeta.textContent = this.formatDetailMeta(item, type, ratingData);
       }).catch(() => {});
@@ -2928,9 +2972,87 @@ class IPTVApp {
     this.openDetailOverlay(this.currentDetailItem, this.currentDetailType);
   }
 
+  applyRefreshedVodCategory(category, movies, loadId) {
+    if (!category || !Array.isArray(movies) || movies.length === 0) return;
+    if (this.currentTab !== 'vod') return;
+
+    const viewMode = vodState.getViewMode();
+    if (viewMode === 'seasons' || viewMode === 'episodes') return;
+
+    if (this.vodBrowseLayout === 'grid') {
+      const current = store.getState().currentVodCategory;
+      if (!current || String(current.id) !== String(category.id)) return;
+      if (!shouldRepaintVodHome(
+        [{ id: category.id, items: this.lastPaintedGridMovies }],
+        [{ id: category.id, items: movies }],
+        Math.max(movies.length, this.lastPaintedGridMovies.length)
+      )) {
+        return;
+      }
+      const paginationState = vodState.getPaginationState();
+      if (this.elements.statusText) {
+        this.elements.statusText.textContent = `${movies.length} of ${paginationState.totalItems} movies loaded`;
+      }
+      this.updateHeroBanner(movies[0], 'vod');
+      this.lastPaintedGridMovies = movies;
+      this.renderContentGrid(category, movies, 'vod');
+      this.elements.contentRows?.classList.add('catalog-ready');
+      return;
+    }
+
+    if (loadId != null && loadId !== this.homeLoadId) return;
+
+    this.currentContentGroups = patchVodHomeGroups(this.currentContentGroups, category.id, movies);
+  }
+
+  finishVodHomeRefresh(loadId) {
+    if (loadId != null && loadId !== this.homeLoadId) return;
+    if (this.currentTab !== 'vod') return;
+    if (this.vodBrowseLayout === 'grid') return;
+
+    const viewMode = vodState.getViewMode();
+    if (viewMode === 'seasons' || viewMode === 'episodes') return;
+
+    const next = toVodGroupList(this.currentContentGroups);
+    if (!shouldPaintVodRefresh({
+      homeRowsReady: this.homeRowsReadyLoadId === loadId,
+      pendingRefreshCount: 0,
+      prevGroups: this.lastPaintedVodGroups,
+      nextGroups: next
+    })) {
+      return;
+    }
+
+    this.paintVodHomeRows(next);
+  }
+
+  paintVodHomeRows(groups) {
+    const orderedGroups = orderVodHomeGroups(groups);
+    const firstGroup = orderedGroups.find((group) => group.id !== 'my-list' && group.id !== 'continue-watching') || orderedGroups[0];
+    if (firstGroup && firstGroup.items && firstGroup.items.length > 0) {
+      this.updateHeroBanner(firstGroup.items[0], 'vod');
+    }
+    if (this.elements.statusText) {
+      this.elements.statusText.textContent = `${countVodRowTitles(orderedGroups)} titles loaded`;
+    }
+    this.renderContentRows(orderedGroups, 'vod');
+    this.lastPaintedVodGroups = orderedGroups;
+    this.elements.contentRows?.classList.add('catalog-ready');
+    swiperManager.initializeSwipers();
+  }
+
   async loadVodHomeRows(filter = 'all') {
+    const loadId = (this.homeLoadId += 1);
+    this.homeRowsReadyLoadId = 0;
+    this.elements.contentRows?.classList.remove('catalog-ready');
+    this.vodBrowseLayout = 'rows';
     this.setHeroVisible(true);
+    if (this.elements.statusText) {
+      this.elements.statusText.textContent = 'Loading...';
+    }
+
     const categories = await vodState.loadCategories();
+    if (loadId !== this.homeLoadId) return [];
     this.renderVodCategories(categories);
 
     if (filter === 'my-list') {
@@ -2939,19 +3061,11 @@ class IPTVApp {
       return view.groups;
     }
 
-    const seriesCategoryId = this.findSeriesCategoryId(categories);
-
-    let selected = (categories || []).filter((category) => category.id !== '*');
-    if (filter === 'movies') {
-      selected = selected.filter((category) => String(category.id) !== seriesCategoryId);
-    } else if (filter === 'series') {
-      selected = selected.filter((category) => String(category.id) === seriesCategoryId);
-    } else {
-      selected = selected.slice(0, 6);
-    }
+    const selected = filterCategoriesForTab(categories, filter);
 
     const movieGroups = {};
     let loadedFromCache = false;
+    let mostWatchedPromise = null;
 
     if (filter === 'all') {
       if (CONFIG.FEATURES.ENABLE_WATCH_HISTORY) {
@@ -2967,15 +3081,32 @@ class IPTVApp {
       if (myListView.row) {
         movieGroups['my-list'] = myListView.row;
       }
+      if (CONFIG.FEATURES.ENABLE_MOST_WATCHED !== false) {
+        mostWatchedPromise = apiService.fetchMostWatched(1)
+          .then((data) => buildMostWatchedRow(data.movies || [], categories))
+          .catch((err) => {
+            logger.warn('Failed to load most watched', { error: err.message });
+            return null;
+          });
+      }
     }
 
     for (const category of selected) {
+      if (loadId !== this.homeLoadId) return [];
       try {
-        const movies = await vodState.loadMoviesInCategory(category, 1);
+        const movies = await vodState.loadMoviesInCategory(category, 1, true, {
+          preserveViewMode: true,
+          onRefresh: (refreshedCategory, freshMovies) => {
+            this.applyRefreshedVodCategory(refreshedCategory, freshMovies, loadId);
+          },
+          onRefreshSettled: () => {
+            this.finishVodHomeRefresh(loadId);
+          }
+        });
         if (movies && movies.length > 0) {
           movieGroups[category.id] = {
             id: category.id,
-            title: category.title,
+            title: formatCategoryRowTitle(category.title) || category.title,
             items: movies
           };
           if (vodState.categoryCache[category.id]) {
@@ -2990,9 +3121,18 @@ class IPTVApp {
       }
     }
 
-    const totalMovies = Object.values(movieGroups)
-      .filter((group) => group.id !== 'continue-watching' && group.id !== 'my-list')
-      .reduce((sum, group) => sum + group.items.length, 0);
+    if (loadId !== this.homeLoadId) return [];
+
+    if (mostWatchedPromise) {
+      const mostWatchedRow = await mostWatchedPromise;
+      if (loadId !== this.homeLoadId) return [];
+      if (mostWatchedRow) {
+        movieGroups['most-watched'] = mostWatchedRow;
+      }
+    }
+
+    const hydratedGroups = hydrateVodHomeGroupsFromCache(movieGroups, vodState.categoryCache);
+    const totalMovies = countVodRowTitles(hydratedGroups);
     if (this.elements.statusText) {
       this.elements.statusText.textContent = `${totalMovies} titles loaded`;
     }
@@ -3000,15 +3140,10 @@ class IPTVApp {
       this.showCacheIndicator();
     }
 
-    const orderedGroups = orderVodHomeGroups(movieGroups);
-    const firstGroup = orderedGroups.find((group) => group.id !== 'my-list' && group.id !== 'continue-watching') || orderedGroups[0];
-    if (firstGroup && firstGroup.items.length > 0) {
-      this.updateHeroBanner(firstGroup.items[0], 'vod');
-    }
-
-    this.renderContentRows(orderedGroups, 'vod');
-    setTimeout(() => swiperManager.initializeSwipers(), 100);
-    return orderedGroups;
+    this.paintVodHomeRows(hydratedGroups);
+    this.homeRowsReadyLoadId = loadId;
+    this.finishVodHomeRefresh(loadId);
+    return toVodGroupList(this.currentContentGroups);
   }
 
   async handleCategoryClick(category) {
@@ -3026,6 +3161,7 @@ class IPTVApp {
     }
 
     if (this.elements.contentRows) {
+      this.elements.contentRows.classList.remove('catalog-ready');
       this.elements.contentRows.innerHTML = `
         <div class="content-section" style="display:flex; justify-content:center; align-items:center; min-height:50vh;">
           <div style="text-align:center;">
@@ -3039,7 +3175,12 @@ class IPTVApp {
 
     try {
       // Load movies from the selected category
-      const movies = await vodState.loadMoviesInCategory(category, 1);
+      this.vodBrowseLayout = 'grid';
+      const movies = await vodState.loadMoviesInCategory(category, 1, true, {
+        onRefresh: (refreshedCategory, freshMovies) => {
+          this.applyRefreshedVodCategory(refreshedCategory, freshMovies);
+        }
+      });
 
       if (!movies || movies.length === 0) {
         if (this.elements.statusText) {
@@ -3058,7 +3199,9 @@ class IPTVApp {
       this.updateHeroBanner(movies[0], 'vod');
 
       // Render content in grid view (vertical scroll)
+      this.lastPaintedGridMovies = movies;
       this.renderContentGrid(category, movies, 'vod');
+      this.elements.contentRows?.classList.add('catalog-ready');
 
     } catch (error) {
       logger.ui.error('Failed to load category movies', {
@@ -3240,6 +3383,14 @@ class IPTVApp {
     }
 
     if (mode === PLAYBACK_MODES.FAILED) {
+      const video = this.elements.videoPlayerOverlay;
+      const actuallyPlaying = video && !video.paused && video.readyState >= 2;
+      if (actuallyPlaying) {
+        this.elements.statusText.textContent = this.currentPlaybackItem?.type === 'live'
+          ? `Live · ${this.currentPlaybackItem.title || 'Live TV'}`
+          : 'Playing';
+        return;
+      }
       this.elements.statusText.textContent = 'Playback failed';
     }
   }
@@ -3301,7 +3452,9 @@ class IPTVApp {
 
           try {
             // Fetch rating
-            const ratingData = await ratingService.fetchRating(vodId);
+            const card = badge.closest('.content-card');
+            const title = card?.querySelector('.content-card-name')?.textContent || '';
+            const ratingData = await ratingService.fetchRating(vodId, { title });
 
             if (ratingData && ratingData.rating && ratingData.rating !== 'N/A') {
               const ratingValue = badge.querySelector('.rating-value');

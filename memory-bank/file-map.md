@@ -17,6 +17,7 @@
 |------|---------|
 | `rating-service.js` | OMDb/TMDB rating fetching with caching |
 | `rating-cache.js` | SQLite cache for ratings (`db/ratings.db`) |
+| `vod-sort.js` | Allowlisted Stalker `sortby` + added-only re-sort |
 | `series-cache.js` | SQLite cache for series hierarchy (`db/series.db`) |
 | `subtitle-service.js` | OpenSubtitles API client |
 | `subtitle-cache.js` | SQLite cache for subtitle VTT content (`db/subtitles.db`) |
@@ -36,7 +37,8 @@
 | `video-player.js` | HLS.js wrapper class |
 | `image-proxy.js` | Image loading via `/api/image` |
 | `storage.js` | localStorage wrapper (watch history, my list, playback positions) |
-| `subtitle-manager.js` | Subtitle UI management (track element, offset controls) |
+| `continue-watching.js` | Continue Watching row from watch history + in-progress positions |
+| `subtitle-manager.js` | Subtitle UI management (CC button via `showButton`, track element, offset controls) |
 | `rating-service.js` | Frontend rating display |
 
 ### State (`src/state/`)
@@ -50,8 +52,18 @@
 | File | Purpose |
 |------|---------|
 | `dom.js` | DOM helpers: `qs`, `qsa`, `copyToClipboard`, `debounce` |
+| `title-clean.js` | `cleanTitleForApi` / `isGarbageRatingTitle` for OMDb/TMDB queries |
 | `logger.js` | Structured logging with categories and timers |
-| `swiper-manager.js` | Swiper carousel initialization |
+| `swiper-manager.js` | Swiper carousel initialization (`preventClicks: false`, `threshold: 10` so card taps fire) |
+| `keyboard-shortcuts.js` | Browse/player key resolver (Esc, Space, arrow seek) |
+| `my-list-view.js` | My List tab tiles and count |
+| `next-episode.js` | Next-episode picker (`pickNextEpisode` / `firstEpisode`); number order, not list order |
+| `player-title.js` | Player overlay title (movie vs episode) |
+| `vod-click.js` | Search/catalog vs season/episode click routing (`toSeasonTile` / `toEpisodeTile`) |
+| `catalog-filters.js` | Movies/Series/Home tab filters, adult item check, See-all visibility, live genre labels |
+| `vod-cache.js` | VOD list cache plan (`useCache=false` → network), home-row patch, title counts, hydrate-from-cache, refresh-paint gating |
+| `most-watched.js` | Home Most Watched row (`sortby=top` on all VOD; adult filtered) |
+| `title-clean.js` | Strip `(English)` / quality tags before rating lookup |
 
 ### Styles (`src/styles/`)
 | File | Purpose |

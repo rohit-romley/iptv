@@ -13,7 +13,7 @@ Live channel stream proxy.
 VOD movie or episode stream proxy.
 - **Movie**: `GET /vod/123`
 - **Episode**: `GET /vod/123?season_id=456&episode_id=789`
-- Optional: `?pin=0000` for adult content
+- Optional: `?pin=0000` for adult content (player always sends this; server also defaults to `0000`)
 - Uses file-list workaround (not `vod/create_link`)
 - Proxies HLS manifest with relative URL rewriting
 
@@ -43,9 +43,19 @@ Paginated channel list.
 VOD category list.
 - Returns: `{ categories }` (array of `{ id, title, ... }`)
 
+### `GET /api/vod/most-watched`
+Portal-wide most watched VOD (Stalker `sortby=top` on category `*`).
+- Query: `?page=1`
+- Returns: `{ movies, total_items, max_page_items, page_count, current_page }`
+- Registered before `/api/vod/:categoryId` so `most-watched` is not treated as a category id
+- Items include portal play fields (`count`, `top`, `last_played`) when the portal sends them
+- Home filters adult titles client-side (`censored` / adult category id)
+
 ### `GET /api/vod/:categoryId`
 VOD items with pagination and optional series detection.
-- Query: `?page=1&search=query&detect_series=true`
+- Query: `?page=1&search=query&detect_series=true&sortby=added|top|rating|name`
+- `sortby` defaults to `added`. Unknown keys are ignored (fall back to `added`) so the portal does not silently return oldest-first
+- `added` lists are re-sorted newest-first; `top` / `rating` / `name` keep portal order
 - Returns: `{ movies, total_items, max_page_items, page_count, current_page }`
 - `detect_series=true` adds `is_series` boolean to each movie (expensive!)
 
@@ -61,7 +71,11 @@ Get episodes for a season.
 
 ### `GET /api/vod/:id/rating`
 IMDB rating for VOD content.
-- Looks up VOD item in portal, then queries OMDb/TMDB
+- Query: `?title=` and `?year=` (preferred). Frontend should send the catalog title/year.
+- Portal catalog metadata is fallback only. Never uses `movie_id` file-list names (audio tracks like `English /`).
+- Titles are cleaned (`(English)`, `(4K)`, `(UHD)`, `(HD)`, `(Cam)`, language suffixes) before OMDb/TMDB.
+- Cached `N/A` is treated as a miss when a cleaned title is provided so poisoned cache can recover.
+- Garbage titles (`English /`, language-only) are not cached as `N/A`.
 - Returns: `{ rating, provider, imdbId?, votes?, genre?, plot?, poster? }`
 - Returns `{ rating: 'N/A' }` if not found
 

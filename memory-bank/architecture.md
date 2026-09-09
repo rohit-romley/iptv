@@ -16,7 +16,7 @@ iptv-proxy (Express on PORT 3000)
 Stalker Portal (STB_HOSTNAME:STB_PORT/STB_CONTEXT_PATH)
     |-- Authentication (handshake, get_profile)
     |-- Channel listing (itv/get_all_channels)
-    |-- VOD listing (vod/get_ordered_list)
+    |-- VOD listing (vod/get_ordered_list, sortby=added|top|rating|name)
     |-- Stream link creation (itv/create_link)
     |
     v
@@ -59,7 +59,7 @@ Video CDN (HLS streams with token auth)
 1. `createEpisodeStreamUrl(seriesId, seasonId, episodeId)` -> Same file-list workaround
 2. Gets file list with `movie_id`, `season_id`, `episode_id`
 3. Extracts stream URL and appends fresh token
-4. PIN parameter supported (default: '0000')
+4. PIN is auto-applied as `0000` on every VOD/episode stream URL (frontend + server). The player never prompts.
 
 ## Caching Strategy
 
@@ -75,7 +75,7 @@ Video CDN (HLS streams with token auth)
 | Database | Tables | TTL | Purpose |
 |----------|--------|-----|---------|
 | `db/series.db` | series, seasons, episodes | 24h | Series hierarchy |
-| `db/ratings.db` | ratings | Permanent | IMDB ratings from OMDb/TMDB |
+| `db/ratings.db` | ratings | 30 days | IMDB ratings from OMDb/TMDB. Cached `N/A` is ignored when a cleaned title is provided so file-list poison can recover. Garbage titles are not written. |
 | `db/subtitles.db` | subtitle_cache, quota | Permanent + daily quota | Subtitle VTT content |
 
 ## Request Flow Details
@@ -103,15 +103,24 @@ Video CDN (HLS streams with token auth)
 ### State Management: `src/state/`
 - `store.js` - Central state store
 - `channels.js` - Channel state
-- `vod.js` - VOD state
+- `vod.js` - VOD state. `loadMoviesInCategory(category, initialPage = 1, useCache = true, options = {})` sets `viewMode = 'movies'` unless `options.preserveViewMode === true` (home-row prefetch must not clobber seasons/episodes). Cache source is chosen by `resolveVodListCachePlan`; `useCache=false` always hits the network. Stale memory/localStorage is shown immediately, then refreshed; `options.onRefresh` patches row data and `options.onRefreshSettled` paints once after every in-flight category refresh finishes. The first Home/Movies/Series paint hydrates from `categoryCache` so mid-load refreshes do not remount the list.
 
 ### Frontend Services: `src/services/`
 - `api.js` - API client
 - `video-player.js` - HLS.js wrapper
 - `image-proxy.js` - Image loading via `/api/image`
 - `storage.js` - localStorage wrapper (watch history, my list, playback positions)
-- `subtitle-manager.js` - Subtitle UI management
+- `continue-watching.js` - Builds the Home Continue Watching row from watch history + playback positions; `orderVodHomeGroups` places Continue Watching, My List, then Most Watched, then catalog rows
+- `subtitle-manager.js` - Subtitle UI management; `showButton(show, contentType)` toggles overlay `#subtitle-btn` (`hidden` + `style.display`; live always hidden)
 - `rating-service.js` - Frontend rating display
+
+### Player / browse UX helpers: `src/utils/`
+- `keyboard-shortcuts.js` - Esc / Space / seek key resolver (skips typing targets)
+- `my-list-view.js` - My List tab tiles + count
+- `next-episode.js` - Next episode picker for series overlay (number order; Next starts at 0:00)
+- `player-title.js` - Overlay title for movies vs episodes
+- `vod-click.js` - Search/catalog click routing (open title, not leftover episode)
+- `most-watched.js` - Home Most Watched row from `/api/vod/most-watched` (adult titles dropped)
 
 ### Development vs Production
 - **Dev**: Vite dev server on port 5173, proxies API calls to Express on port 3000

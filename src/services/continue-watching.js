@@ -67,10 +67,17 @@ export function orderVodHomeGroups(groups) {
   const rows = Array.isArray(groups) ? [...groups] : Object.values(groups || {});
   const continueWatching = rows.find((row) => row && row.id === 'continue-watching');
   const myList = rows.find((row) => row && row.id === 'my-list');
-  const rest = rows.filter((row) => row && row.id !== 'continue-watching' && row.id !== 'my-list');
+  const mostWatched = rows.find((row) => row && row.id === 'most-watched');
+  const rest = rows.filter((row) => (
+    row
+    && row.id !== 'continue-watching'
+    && row.id !== 'my-list'
+    && row.id !== 'most-watched'
+  ));
   return [
     ...(continueWatching ? [continueWatching] : []),
     ...(myList ? [myList] : []),
+    ...(mostWatched ? [mostWatched] : []),
     ...rest
   ];
 }

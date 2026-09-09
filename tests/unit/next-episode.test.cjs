@@ -49,6 +49,64 @@ test('picker matches current episode by id or episode_id and uses list order', a
   assert.equal(byEpisodeId.name, 'Two');
 });
 
+test('picker advances 1 to 2 to 3 by episode number even when the list is unsorted', async () => {
+  const { pickNextEpisode } = await import('../../src/utils/next-episode.js');
+
+  const reversed = [
+    { id: '3107', name: 'Landfall', number: '3' },
+    { id: '3106', name: 'Night Watch', number: '2' },
+    { id: '3105', name: 'Relay', number: '1' }
+  ];
+
+  const fromOne = pickNextEpisode(reversed, '3105', {
+    currentEpisode: reversed[2]
+  });
+  assert.equal(String(fromOne.id), '3106');
+  assert.equal(fromOne.name, 'Night Watch');
+
+  const fromTwo = pickNextEpisode(reversed, '3106', {
+    currentEpisode: reversed[1]
+  });
+  assert.equal(String(fromTwo.id), '3107');
+  assert.equal(fromTwo.name, 'Landfall');
+
+  assert.equal(
+    pickNextEpisode(reversed, '3107', { currentEpisode: reversed[0] }),
+    null
+  );
+});
+
+test('picker uses current episode number when several rows share the same id', async () => {
+  const { pickNextEpisode } = await import('../../src/utils/next-episode.js');
+
+  const sharedId = [
+    { id: '4401', number: '1', name: 'Pilot' },
+    { id: '4401', number: '2', name: 'Second' },
+    { id: '4401', number: '3', name: 'Third' }
+  ];
+
+  const next = pickNextEpisode(sharedId, '4401', { currentEpisode: sharedId[1] });
+  assert.ok(next);
+  assert.equal(next.name, 'Third');
+});
+
+test('next-season fallback prefers the lowest episode number, not raw list[0]', async () => {
+  const { pickNextEpisode } = await import('../../src/utils/next-episode.js');
+
+  const season1 = [
+    { id: '1', number: '1', name: 'One' },
+    { id: '2', number: '2', name: 'Two' }
+  ];
+  const season2 = [
+    { id: '4', number: '2', name: 'S2E2' },
+    { id: '3', number: '1', name: 'S2E1' }
+  ];
+
+  const next = pickNextEpisode(season1, '2', { nextSeasonEpisodes: season2 });
+  assert.ok(next);
+  assert.equal(next.name, 'S2E1');
+});
+
 test('picker returns first episode of the next season when that list is already provided', async () => {
   const { pickNextEpisode } = await import('../../src/utils/next-episode.js');
 
@@ -79,4 +137,65 @@ test('player overlay wires a Next control that plays the next episode', () => {
   assert.match(html, /id="video-next-episode"/);
   assert.match(css, /video-next-episode/);
   assert.match(main, /playEpisode/);
+});
+
+function extractMethod(source, methodName) {
+  const asyncStart = source.indexOf('\n  async ' + methodName + '(');
+  const syncStart = source.indexOf('\n  ' + methodName + '(');
+  const start = asyncStart !== -1 ? asyncStart + 1 : (syncStart !== -1 ? syncStart + 1 : -1);
+  if (start === -1) return null;
+  const paren = source.indexOf('(', start);
+  if (paren === -1) return null;
+  let parenDepth = 0;
+  let closeParen = -1;
+  for (let i = paren; i < source.length; i += 1) {
+    if (source[i] === '(') parenDepth += 1;
+    if (source[i] === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        closeParen = i;
+        break;
+      }
+    }
+  }
+  if (closeParen === -1) return null;
+  const brace = source.indexOf('{', closeParen);
+  if (brace === -1) return null;
+  let depth = 0;
+  for (let i = brace; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+test('Next plays the following episode from the start, not the previous timestamp', () => {
+  const main = fs.readFileSync(MAIN_JS_PATH, 'utf8');
+  const playNext = extractMethod(main, 'playNextEpisode');
+  const playEpisode = extractMethod(main, 'playEpisode');
+  const resolve = extractMethod(main, 'resolveNextEpisodeTarget');
+
+  assert.ok(playNext, 'playNextEpisode must exist');
+  assert.ok(playEpisode, 'playEpisode must exist');
+  assert.match(playNext, /startFromBeginning:\s*true/);
+  assert.match(playEpisode, /options\s*=\s*options\s*\|\|\s*\{\}/);
+  assert.match(
+    playEpisode,
+    /if\s*\(\s*!options\.startFromBeginning\s*\)[\s\S]*restorePlaybackPosition/
+  );
+  assert.match(resolve, /currentEpisode/);
+});
+
+test('loadSource starts a new episode at 0 instead of copying the current video time', () => {
+  const player = fs.readFileSync(path.resolve(__dirname, '../../src/services/video-player.js'), 'utf8');
+  const loadSource = extractMethod(player, 'loadSource');
+  assert.ok(loadSource, 'loadSource must exist');
+  assert.equal(
+    /getCurrentTime\s*\(/.test(loadSource),
+    false,
+    'Reusing the overlay video element must not carry currentTime into a new source'
+  );
 });

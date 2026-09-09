@@ -2,8 +2,8 @@
  * Pure next-episode picker from portal season/episode lists already in hand.
  * Does not invent skip-intro timings or extra Stalker fields.
  *
- * Same season: later item after the current id.
- * Next season: only if that episode list is already provided (loaded / cheap fetch).
+ * Same season: the next higher episode number (list order if numbers are missing).
+ * Next season: first episode of that list when it is already provided.
  */
 
 function episodeKey(episode) {
@@ -13,21 +13,68 @@ function episodeKey(episode) {
   return '';
 }
 
+function episodeNumber(episode) {
+  if (!episode || typeof episode !== 'object') return null;
+  const raw = episode.number ?? episode.series_number ?? episode.episode_num ?? episode.series;
+  if (raw == null || raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 function asList(value) {
   return Array.isArray(value) ? value : [];
+}
+
+function orderEpisodes(list) {
+  const tagged = list.map((episode, index) => ({
+    episode,
+    number: episodeNumber(episode),
+    index
+  }));
+  if (tagged.length === 0 || tagged.some((item) => item.number == null)) {
+    return list.slice();
+  }
+  return tagged
+    .slice()
+    .sort((left, right) => left.number - right.number || left.index - right.index)
+    .map((item) => item.episode);
+}
+
+function findCurrentIndex(ordered, currentKey, currentEpisode) {
+  const currentNum = episodeNumber(currentEpisode);
+  if (currentKey && currentNum != null) {
+    const both = ordered.findIndex((episode) => (
+      episodeKey(episode) === currentKey && episodeNumber(episode) === currentNum
+    ));
+    if (both !== -1) return both;
+  }
+  if (currentNum != null) {
+    const byNumber = ordered.findIndex((episode) => episodeNumber(episode) === currentNum);
+    if (byNumber !== -1) return byNumber;
+  }
+  if (currentKey) {
+    return ordered.findIndex((episode) => episodeKey(episode) === currentKey);
+  }
+  return -1;
+}
+
+export function firstEpisode(episodes) {
+  const ordered = orderEpisodes(asList(episodes));
+  return ordered[0] || null;
 }
 
 export function pickNextEpisode(episodes, currentId, options = {}) {
   const list = asList(episodes);
   const currentKey = currentId == null || currentId === '' ? '' : String(currentId);
-  if (!currentKey) return null;
+  const currentEpisode = options && options.currentEpisode;
+  if (!currentKey && episodeNumber(currentEpisode) == null) return null;
 
-  const index = list.findIndex((episode) => episodeKey(episode) === currentKey);
+  const ordered = orderEpisodes(list);
+  const index = findCurrentIndex(ordered, currentKey, currentEpisode);
   if (index === -1) return null;
-  if (index + 1 < list.length) return list[index + 1];
+  if (index + 1 < ordered.length) return ordered[index + 1];
 
-  const nextSeasonEpisodes = asList(options && options.nextSeasonEpisodes);
-  return nextSeasonEpisodes[0] || null;
+  return firstEpisode(options && options.nextSeasonEpisodes);
 }
 
 export function pickNextSeason(seasons, currentSeasonId) {
@@ -52,4 +99,4 @@ export function pickNextSeason(seasons, currentSeasonId) {
   return ordered[index + 1] || null;
 }
 
-export default { pickNextEpisode, pickNextSeason };
+export default { firstEpisode, pickNextEpisode, pickNextSeason };

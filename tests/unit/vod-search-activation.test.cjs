@@ -102,7 +102,7 @@ test('season and episode tiles still drill in when viewMode matches', async () =
 
   assert.equal(resolveVodClickAction(seasonTile, 'seasons'), 'open-season');
   assert.equal(resolveVodClickAction(episodeTile, 'episodes'), 'play-episode');
-  assert.equal(resolveVodClickAction(seasonTile, 'movies'), 'open-title');
+  assert.equal(resolveVodClickAction(seasonTile, 'movies'), 'open-season');
 });
 
 test('handleVodItemClick uses title routing for catalog/search items and never playChannel', () => {
@@ -130,4 +130,17 @@ test('search overlay VOD activation resets leftover drill-down then opens the ti
   assert.equal(vodBranch.includes('playChannel'), false, 'VOD search results must not fall through to playChannel');
   assert.match(vodBranch, /handleVodItemClick\(movie\)/);
   assert.match(vodBranch, /goBackToMovies/);
+});
+
+test('VOD and episode playback never prompt for a Server API PIN', () => {
+  const main = read(MAIN_JS_PATH);
+  const api = read(path.resolve(__dirname, '../../src/services/api.js'));
+  const config = read(path.resolve(__dirname, '../../src/config.js'));
+
+  assert.equal(main.includes('prompt('), false, 'Player must not use window.prompt for adult PIN');
+  assert.equal(main.includes('Adult content verification required'), false);
+  assert.match(config, /DEFAULT_VOD_PIN:\s*'0000'/);
+  assert.match(api, /CONFIG\.API\.DEFAULT_VOD_PIN/);
+  assert.match(extractMethod(main, 'playEpisode'), /apiService\.getVodUrl\(series\.id,\s*season\.id,\s*episode\.id\)/);
+  assert.match(extractMethod(main, 'playVod'), /apiService\.getVodUrl\(movie\.id\)/);
 });

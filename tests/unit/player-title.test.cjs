@@ -75,9 +75,10 @@ test('player overlay wires formatter into chrome and hides the fake CC badge', (
   assert.match(main, /formatPlayerTitle/);
   assert.match(main, /video-player-title/);
   assert.match(html, /id="video-player-title"/);
-  assert.equal(
-    /subtitleManager\.showButton\(\s*true/.test(main),
-    false,
-    'Fake CC quota badge must not be shown on play'
+  assert.match(
+    main,
+    /subtitleManager\.showButton\(\s*true,\s*['"]vod['"]\s*\)/,
+    'VOD/episode play must show the real CC control'
   );
+  assert.match(main, /subtitleManager\.showButton\(\s*false/);
 });

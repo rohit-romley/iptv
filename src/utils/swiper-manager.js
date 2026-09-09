@@ -37,6 +37,10 @@ class SwiperManager {
           slidesPerView: 'auto',
           spaceBetween: 10,
           freeMode: true,
+          // freeMode otherwise treats a tap as a drag and swallows .content-card clicks
+          preventClicks: false,
+          preventClicksPropagation: false,
+          threshold: 10,
           navigation: {
             nextEl: swiperContainer.querySelector('.swiper-button-next'),
             prevEl: swiperContainer.querySelector('.swiper-button-prev'),

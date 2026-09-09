@@ -39,24 +39,79 @@ function normalizeTitle(title) {
         .trim();
 }
 
+const LANGUAGE_NAMES = [
+    'english', 'spanish', 'french', 'german', 'italian', 'portuguese',
+    'hindi', 'russian', 'arabic', 'korean', 'japanese', 'chinese',
+    'mandarin', 'cantonese', 'turkish', 'polish', 'dutch', 'swedish',
+    'norwegian', 'danish', 'finnish', 'greek', 'hebrew', 'thai',
+    'vietnamese', 'indonesian', 'malay', 'ukrainian', 'romanian',
+    'hungarian', 'czech', 'slovak', 'latin', 'urdu', 'punjabi',
+    'eng', 'spa', 'fre', 'ger', 'ita', 'por', 'rus', 'jpn', 'kor'
+];
+
+const QUALITY_TAGS = ['4k', 'uhd', 'hd', 'cam', '1080p', '720p', 'hdr'];
+
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parenTagPattern(tags) {
+    const inner = tags.map(escapeRegExp).join('|');
+    return new RegExp(String.raw`\s*[(\[]\s*(?:${inner})\s*[)\]]\s*`, 'gi');
+}
+
+const LANGUAGE_ALT = LANGUAGE_NAMES.map(escapeRegExp).join('|');
+
 /**
- * Clean title for API queries
- * Removes metadata but keeps the actual title intact
+ * Clean title for API queries.
+ * CJS copy of src/utils/title-clean.js (do not import that ESM module from here).
+ * @param {string|null|undefined} title
+ * @returns {string}
  */
+function cleanTitleForApi(title) {
+    if (title == null) return '';
+
+    let cleaned = String(title);
+    cleaned = cleaned.replace(parenTagPattern(QUALITY_TAGS), ' ');
+    cleaned = cleaned.replace(parenTagPattern(LANGUAGE_NAMES), ' ');
+    cleaned = cleaned.replace(
+        new RegExp(String.raw`\s*[/|–—-]\s*(?:${LANGUAGE_ALT})\s*$`, 'i'),
+        ''
+    );
+    cleaned = cleaned.replace(/\s*[/|]+\s*$/g, '');
+    cleaned = cleaned.replace(/\s+/g, ' ').trim();
+    return cleaned;
+}
+
+/**
+ * True for empty, audio-track labels ("English /"), language-only strings,
+ * or titles with fewer than 2 letters after cleaning.
+ * @param {string|null|undefined} title
+ * @returns {boolean}
+ */
+function isGarbageRatingTitle(title) {
+    if (title == null) return true;
+
+    const raw = String(title).trim();
+    if (!raw) return true;
+
+    const cleaned = cleanTitleForApi(raw);
+    if (!cleaned) return true;
+
+    const letterCount = (cleaned.match(/[A-Za-z]/g) || []).length;
+    if (letterCount < 2) return true;
+
+    const parts = cleaned
+        .split(/\s*[/|]\s*/)
+        .map((part) => part.trim().toLowerCase())
+        .filter(Boolean);
+
+    return parts.length > 0 && parts.every((part) => LANGUAGE_NAMES.includes(part));
+}
+
+/** @deprecated Use cleanTitleForApi */
 function cleanTitleForAPI(title) {
-    if (!title) return '';
-    
-    return title
-        // Remove common metadata patterns but preserve the title
-        .replace(/\s*\(english\)\s*/gi, ' ')
-        .replace(/\s*\(4k\)\s*/gi, ' ')
-        .replace(/\s*\(uhd\)\s*/gi, ' ')
-        .replace(/\s*\(hd\)\s*/gi, ' ')
-        .replace(/\s*\(1080p\)\s*/gi, ' ')
-        .replace(/\s*\(720p\)\s*/gi, ' ')
-        // Collapse multiple spaces
-        .replace(/\s+/g, ' ')
-        .trim();
+    return cleanTitleForApi(title);
 }
 
 /**
@@ -81,7 +136,7 @@ async function fetchFromOMDb(title, year, type = 'movie') {
     
     try {
         // Clean the title before querying
-        const cleanTitle = cleanTitleForAPI(title);
+        const cleanTitle = cleanTitleForApi(title);
         
         // Try exact title match first
         let url = `http://www.omdbapi.com/?apikey=${OMDB_API_KEY}&t=${encodeURIComponent(cleanTitle)}`;
@@ -241,7 +296,7 @@ async function fetchFromTMDB(title, year, type = 'movie') {
     
     try {
         // Clean the title before querying
-        const cleanTitle = cleanTitleForAPI(title);
+        const cleanTitle = cleanTitleForApi(title);
         const mediaType = type === 'series' ? 'tv' : 'movie';
         
         // Search for the title
@@ -358,10 +413,17 @@ async function getRating(vodId, title, year = null, type = 'movie') {
     // #endregion
 
     console.log(`[RATING] Getting rating for: ${title} (VOD ID: ${vodId})`);
+
+    const cleanedTitle = cleanTitleForApi(title);
+    if (isGarbageRatingTitle(title)) {
+        console.warn(`[RATING] Skipping garbage title (not cached): ${title}`);
+        return null;
+    }
     
-    // Step 1: Check cache
+    // Step 1: Check cache. Stale N/A from file-list titles (e.g. "English /")
+    // must not block a retry when we now have a real cleaned title.
     const cached = ratingCache.get(vodId);
-    if (cached) {
+    if (cached && !(cached.rating === 'N/A' && cleanedTitle)) {
         console.log(`[RATING] Returning cached rating: ${cached.rating}`);
         // #region agent log
         fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
@@ -386,8 +448,9 @@ async function getRating(vodId, title, year = null, type = 'movie') {
     if (ratingData) {
         ratingCache.set(vodId, ratingData);
         console.log(`[RATING] Success: ${ratingData.rating} from ${ratingData.provider}`);
+    } else if (isGarbageRatingTitle(title) || isGarbageRatingTitle(cleanedTitle)) {
+        console.log('[RATING] No rating found for garbage title; not caching N/A');
     } else {
-        // Cache a "not found" result to avoid repeated lookups
         ratingCache.set(vodId, {
             rating: 'N/A',
             provider: 'none',
@@ -410,6 +473,8 @@ module.exports = {
     getRating,
     normalizeTitle,
     fetchFromOMDb,
-    fetchFromTMDB
+    fetchFromTMDB,
+    cleanTitleForApi,
+    isGarbageRatingTitle
 };
 

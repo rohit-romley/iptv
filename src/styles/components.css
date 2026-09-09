@@ -434,6 +434,10 @@
     transform: scale(1.1);
 }
 
+.hero-volume-btn[hidden] {
+    display: none;
+}
+
 /* Now Playing */
 .now-playing {
     padding: 1.5rem 2rem;
@@ -500,6 +504,10 @@
     background: transparent;
     position: relative;
     animation: fadeIn 0.3s ease;
+}
+
+.content-rows.catalog-ready .content-card {
+    animation: none;
 }
 
 .content-card:hover {
