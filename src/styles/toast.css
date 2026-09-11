@@ -1,1 +1,130 @@
-/* toast — populated by the Netflix-parity work (see docs/superpowers/plans/2026-09-11-netflix-parity.md) */
+/* Toasts - dark pills with a coloured left border. Bottom-centre on phones,
+   bottom-right from 768px. Markup + lifecycle in src/ui/toast.js. */
+
+.toast-stack {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    z-index: 3000;
+    pointer-events: none;
+}
+
+.toast {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    max-width: 480px;
+    padding: 12px 8px 12px 16px;
+    background: rgba(20, 20, 20, 0.95);
+    color: var(--text);
+    border-left: 4px solid var(--text-dim);
+    border-radius: 4px;
+    box-shadow: var(--shadow-lg);
+    font-size: 14px;
+    line-height: 1.4;
+    pointer-events: auto;
+    animation: toast-in 0.2s ease both;
+}
+
+.toast-success {
+    border-left-color: var(--success);
+}
+
+.toast-error {
+    border-left-color: var(--accent);
+}
+
+.toast.is-leaving {
+    animation: toast-out 0.2s ease both;
+    pointer-events: none;
+}
+
+.toast-msg {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: break-word;
+}
+
+.toast-action,
+.toast-close {
+    flex-shrink: 0;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+    color: var(--text);
+    font-family: inherit;
+    cursor: pointer;
+    transition: background var(--transition-fast);
+}
+
+.toast-action {
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.toast-close {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 32px;
+    text-align: center;
+    color: var(--text-dim);
+}
+
+.toast-action:hover,
+.toast-action:focus,
+.toast-close:hover,
+.toast-close:focus {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+    outline: none;
+}
+
+@keyframes toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@keyframes toast-out {
+    from {
+        opacity: 1;
+        transform: none;
+    }
+
+    to {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+}
+
+@media (min-width: 768px) {
+    .toast-stack {
+        left: auto;
+        right: 24px;
+        bottom: 24px;
+        align-items: flex-end;
+    }
+
+    .toast {
+        width: auto;
+        min-width: 260px;
+        max-width: 420px;
+    }
+}
