@@ -22,19 +22,24 @@ test('Most Watched row keeps portal order and drops adult titles', async () => {
   const categories = [
     { id: '5', title: 'ENGLISH | LATEST MOVIES 4K UHD' },
     { id: '33', title: 'HINDI | WEB SERIES' },
-    { id: '73', title: 'ADULT | GENERAL' }
+    { id: '73', title: 'ADULT | GENERAL' },
+    { id: '131', title: 'ENGLISH | CAM' }
   ];
 
   const row = buildMostWatchedRow([
     { id: '373025', name: 'The Traitors (Hindi)', category_id: '33', screenshot_uri: '/a.jpg' },
     { id: '999', name: 'Adult title', category_id: '73', screenshot_uri: '/b.jpg' },
+    { id: '888', name: 'Cam title', category_id: '131', screenshot_uri: '/d.jpg' },
+    { id: '777', name: 'Toy Story 5 (Hindi) (Cam)', category_id: '5', screenshot_uri: '/e.jpg' },
+    { id: '666', name: 'The Camera', category_id: '5', screenshot_uri: '/f.jpg' },
+    { id: '555', name: 'Cameo', category_id: '33', screenshot_uri: '/g.jpg' },
     { id: '271080', name: 'Ted Lasso (English)', category_id: '5', screenshot_uri: '/c.jpg' }
   ], categories);
 
   assert.ok(row);
   assert.equal(row.id, MOST_WATCHED_ROW_ID);
   assert.equal(row.title, 'Most Watched');
-  assert.deepEqual(row.items.map((item) => item.id), ['373025', '271080']);
+  assert.deepEqual(row.items.map((item) => item.id), ['373025', '666', '555', '271080']);
 });
 
 test('empty or all-adult Most Watched lists produce no row', async () => {
@@ -42,6 +47,9 @@ test('empty or all-adult Most Watched lists produce no row', async () => {
   assert.equal(buildMostWatchedRow([], []), null);
   assert.equal(buildMostWatchedRow([
     { id: '1', name: 'Adult', category_name: 'ADULT | GENERAL' }
+  ], []), null);
+  assert.equal(buildMostWatchedRow([
+    { id: '2', name: 'Cam only', category_name: 'ENGLISH | CAM' }
   ], []), null);
 });
 
@@ -71,6 +79,16 @@ test('See-all is hidden for Most Watched and other special Home rows', async () 
   assert.equal(shouldShowVodSeeAll('seasons'), false);
 });
 
+test('hero banner does not steal VOD See-all clicks', () => {
+  const css = fs.readFileSync(path.resolve(__dirname, '../../src/styles/components.css'), 'utf8');
+  const heroBanner = css.slice(css.indexOf('.hero-banner {'), css.indexOf('.hero-banner::after'));
+  const heroContent = css.slice(css.indexOf('.hero-content {'), css.indexOf('.hero-title {'));
+  const heroActions = css.slice(css.indexOf('.hero-actions {'), css.indexOf('.hero-btn-icon {'));
+  assert.match(heroBanner, /z-index:\s*1/);
+  assert.match(heroContent, /pointer-events:\s*none/);
+  assert.match(heroActions, /pointer-events:\s*auto/);
+});
+
 test('Home all-rows fetches Most Watched from the portal top sort', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../../src/main.js'), 'utf8');
   const start = source.indexOf('async loadVodHomeRows');
@@ -78,6 +96,9 @@ test('Home all-rows fetches Most Watched from the portal top sort', () => {
   const method = source.slice(start, source.indexOf('\n  async handleCategoryClick', start));
   assert.match(method, /buildMostWatchedRow/);
   assert.match(method, /fetchMostWatched|sortby/);
-  assert.match(method, /most-watched/);
+  // B5: Most Watched still lands on Home, but as an async patch after first
+  // paint — it must never block on recs/Most Watched before painting rows.
+  assert.match(method, /mostWatchedPromise\.then\(/, 'Most Watched must patch in async, not block first paint');
+  assert.equal(/await mostWatchedPromise/.test(method), false, 'Most Watched must not gate first paint');
   assert.match(source, /shouldShowVodSeeAll/);
 });

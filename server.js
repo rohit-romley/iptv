@@ -20,6 +20,26 @@ require('dotenv').config(); // Load environment variables from .env file
 const remoteCommands = require('./services/remote-commands');
 const tvDebugLog = require('./services/tv-debug-log');
 const { resolveVodSortby, sortVodList } = require('./services/vod-sort');
+const catalogCache = require('./services/catalog-cache');
+const {
+    syncCatalog,
+    getSyncStatus,
+    startCatalogSyncScheduler
+} = require('./services/catalog-sync');
+const { buildRecommendations } = require('./services/rec-engine');
+const { isCamCategory, isCamVodItem } = require('./services/catalog-lang');
+const { attachRatingsToTiles, lookupCachedRatings } = require('./services/ratings-enrich');
+const { resolveDevBackend, holdProcess } = require('./services/dev-listen');
+const { createPortalScheduler } = require('./services/portal-scheduler');
+const {
+    createVodLinkCache,
+    movieKey: vodMovieKey,
+    episodeKey: vodEpisodeKey,
+    hasRefreshParam
+} = require('./services/vod-link-cache');
+const { createVodListCache, vodListKey } = require('./services/vod-list-cache');
+const { cleanTitleForApi } = require('./services/title-clean');
+const ratingCache = require('./services/rating-cache');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -102,8 +122,6 @@ function configure(overrides) {
     API_ENDPOINT = `${BASE_URL}/server/load.php`;
 }
 
-module.exports = { configure, startServer };
-
 if (isMainModule) {
     if (!validateEnvVars()) {
         process.exit(1);
@@ -167,6 +185,11 @@ function getHeaders() {
 // API HELPERS (Lessons learned: accept 200 AND 206, always add JsHttpRequest)
 // =============================================================================
 
+// Portal spacing gate: >= CONFIG.requestDelay ms between the *starts* of
+// consecutive portal requests, serialized across concurrent callers. Replaces
+// the old unconditional 500 ms sleep before every attempt.
+const portalScheduler = createPortalScheduler({ minSpacingMs: CONFIG.requestDelay });
+
 async function apiRequest(params, retries = 3) {
     const queryString = new URLSearchParams({
         ...params,
@@ -177,8 +200,8 @@ async function apiRequest(params, retries = 3) {
 
     for (let attempt = 1; attempt <= retries; attempt++) {
         try {
-            // Rate limiting delay
-            await sleep(CONFIG.requestDelay);
+            // Rate limiting: wait only for the remainder of the spacing window
+            await portalScheduler.acquire();
 
             const response = await fetch(url, {
                 headers: getHeaders(),
@@ -284,13 +307,42 @@ async function getStreamToken(forceRefresh = false) {
 
     await authenticate();
 
-    // Get first channel to create a link
-    const channelsResult = await apiRequest({
-        type: 'itv',
-        action: 'get_all_channels'
-    });
-
-    const channels = channelsResult?.js?.data || [];
+    // Get first channel to create a link. Only the first channel's `cmd` is
+    // needed, so reuse the cached channel list (any age) and skip the
+    // ~1625-row itv/get_all_channels round trip whenever we have one.
+    // Cold-start resilience (no cached list yet): the portal can transiently
+    // return an empty channel list, which used to 500 the first-ever VOD
+    // play. Retry once after a short delay. The fetched list populates
+    // channelsCache so later token refreshes skip the fetch too.
+    // The stream token itself is still force-refreshed below (tokens are
+    // URL-locked), so VOD semantics are unchanged.
+    let channels = [];
+    if (channelsCache && channelsCache.length) {
+        channels = channelsCache;
+    } else {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                const channelsResult = await apiRequest({
+                    type: 'itv',
+                    action: 'get_all_channels'
+                });
+                channels = channelsResult?.js?.data || [];
+            } catch (err) {
+                console.error(`[TOKEN] Channel list fetch attempt ${attempt} failed:`, err.message);
+                channels = [];
+            }
+            if (channels.length) break;
+            if (attempt < 2) {
+                console.log('[TOKEN] Empty channel list, retrying after delay...');
+                await sleep(CONFIG.requestDelay);
+            }
+        }
+        if (channels.length) {
+            channelsCache = channels;
+            channelsCacheTime = Date.now();
+            console.log(`[CHANNELS] Cached ${channelsCache.length} channels (via token refresh)`);
+        }
+    }
     if (!channels.length) {
         throw new Error('No channels available');
     }
@@ -313,6 +365,11 @@ async function getStreamToken(forceRefresh = false) {
 
     streamToken = tokenMatch[1];
     streamTokenTime = Date.now();
+
+    // The portal only honours the most recent token: every cached VOD stream
+    // URL (built on the previous token) is now dead. The VOD link cache
+    // re-adds the entry it is creating right after this returns.
+    vodLinkCache.dropAllStreams();
 
     console.log(`[TOKEN] Got stream token: ${streamToken.substring(0, 16)}...`);
 
@@ -371,10 +428,29 @@ async function getCategories(type = 'itv') {
     return categories;
 }
 
+// Server-side VOD list cache: 5 min TTL per `${categoryId}:${page}:${sortby}:${search}`,
+// in-flight dedupe, errors never cached. Values are copies (see services/vod-list-cache).
+const vodListCache = createVodListCache();
+
+/**
+ * Cached wrapper around the portal page fetch.
+ * @returns {Promise<{ value: object, status: 'HIT'|'MISS' }>}
+ */
+async function getVodListCached(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
+    const resolvedSort = resolveVodSortby(sortby);
+    const search = searchQuery && searchQuery.trim() !== '' ? searchQuery.trim() : '';
+    const key = vodListKey(categoryId, page, resolvedSort, search);
+    return vodListCache.getOrCreate(key, () => fetchVodListFromPortal(categoryId, page, search, resolvedSort));
+}
+
 async function getVodList(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
+    const { value } = await getVodListCached(categoryId, page, searchQuery, sortby);
+    return value;
+}
+
+async function fetchVodListFromPortal(categoryId, page, search, resolvedSort) {
     await authenticate();
 
-    const resolvedSort = resolveVodSortby(sortby);
     const params = {
         type: 'vod',
         action: 'get_ordered_list',
@@ -385,8 +461,8 @@ async function getVodList(categoryId = '*', page = 1, searchQuery = null, sortby
     };
 
     // Add server-side search query if provided (like QiTV)
-    if (searchQuery && searchQuery.trim() !== '') {
-        params.search = searchQuery.trim();
+    if (search) {
+        params.search = search;
     }
 
     const result = await apiRequest(params);
@@ -624,17 +700,41 @@ async function createLiveStreamUrl(channelCmd) {
     if (tokenMatch) {
         streamToken = tokenMatch[1];
         streamTokenTime = Date.now();
+        // A live token supersedes any token baked into cached VOD URLs.
+        vodLinkCache.dropAllStreams();
     }
 
     return url;
 }
 
+// =============================================================================
+// VOD STREAM URL CACHE (per-title tokenized URL + file-list result)
+// =============================================================================
+// Stream URLs: TTL 200 s (below CONFIG.tokenExpiry 240 s), shared in-flight
+// creation, dropped whenever any new token is minted. File-list results:
+// TTL 10 min so a `_refresh` only needs create_link. See services/vod-link-cache.
+const vodLinkCache = createVodLinkCache({ log: (line) => console.log(line) });
+
+function pickPlayableUrl(entries, { skipSeasonEntries = false } = {}) {
+    for (const entry of (Array.isArray(entries) ? entries : [entries])) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (skipSeasonEntries && (entry.is_season || entry.is_episode)) continue;
+
+        for (const field of ['cmd', 'url', 'path', 'stream_url', 'link']) {
+            const candidate = entry[field];
+            if (candidate && typeof candidate === 'string' && (candidate.includes('http') || candidate.startsWith('/'))) {
+                return candidate;
+            }
+        }
+    }
+    return '';
+}
+
 // LESSON LEARNED: VOD create_link is BROKEN - use file list + IPTV token
-// Handle episode playback (similar to QiTV's LinkCreatorWorker)
-async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000') {
+// Untokenized episode URL from the portal file list (like QiTV's LinkCreatorWorker).
+async function fetchEpisodeVodUrl(seriesId, seasonId, episodeId, pin = '0000') {
     await authenticate();
 
-    // Get episode file list (like QiTV does)
     const episodeFileResult = await apiRequest({
         type: 'vod',
         action: 'get_ordered_list',
@@ -645,27 +745,6 @@ async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000
         password: pin
     });
 
-    // [SUBTITLE MYSTERY] Log the complete Stalker portal response to check for subtitles
-    console.log(`[VOD EPISODE] [STALKER RESPONSE CHECK] Full response structure:`, JSON.stringify(episodeFileResult?.js, null, 2).substring(0, 2000));
-
-    // Check for any subtitle-related fields in the response
-    const jsData = episodeFileResult?.js || {};
-    const subtitleFields = ['subtitles', 'subtitle', 'srt', 'sub', 'subs', 'caption', 'captions', 'text_tracks'];
-    for (const field of subtitleFields) {
-        if (jsData[field] !== undefined) {
-            console.log(`[VOD EPISODE] [STALKER SUBTITLES] ⚠️ Found "${field}" in response:`, JSON.stringify(jsData[field]));
-        }
-        if (jsData.data?.[0]?.[field] !== undefined) {
-            console.log(`[VOD EPISODE] [STALKER SUBTITLES] ⚠️ Found "${field}" in data[0]:`, JSON.stringify(jsData.data[0][field]));
-        }
-    }
-
-    // Log all keys in the response for debugging
-    console.log(`[VOD EPISODE] [STALKER SUBTITLES] Response keys:`, Object.keys(jsData));
-    if (jsData.data?.[0]) {
-        console.log(`[VOD EPISODE] [STALKER SUBTITLES] data[0] keys:`, Object.keys(jsData.data[0]));
-    }
-
     const epData = episodeFileResult?.js?.data || episodeFileResult?.js || [];
 
     if (!epData.length) {
@@ -674,20 +753,7 @@ async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000
         throw err;
     }
 
-    // Find the stream URL from the episode file data
-    let vodUrl = '';
-    for (const entry of (Array.isArray(epData) ? epData : [epData])) {
-        if (!entry || typeof entry !== 'object') continue;
-
-        for (const field of ['cmd', 'url', 'path', 'stream_url', 'link']) {
-            const candidate = entry[field];
-            if (candidate && typeof candidate === 'string' && (candidate.includes('http') || candidate.startsWith('/'))) {
-                vodUrl = candidate;
-                break;
-            }
-        }
-        if (vodUrl) break;
-    }
+    const vodUrl = pickPlayableUrl(epData);
 
     if (!vodUrl) {
         const entry0 = Array.isArray(epData) ? epData[0] : epData;
@@ -698,24 +764,13 @@ async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000
         throw err;
     }
 
-    // Get fresh token (force refresh for each episode - tokens are locked to URLs)
-    const token = await getStreamToken(true);
-
-    // Append token to URL
-    let finalUrl = vodUrl;
-    if (!vodUrl.includes('token=')) {
-        const separator = vodUrl.includes('?') ? '&' : '?';
-        finalUrl = `${vodUrl}${separator}token=${token}`;
-    }
-
-    console.log(`[VOD EPISODE] Created stream URL for series=${seriesId}, season=${seasonId}, episode=${episodeId}: ${finalUrl.substring(0, 100)}...`);
-    return finalUrl;
+    return vodUrl;
 }
 
-async function createVodStreamUrl(movieId, pin = '0000') {
+// Untokenized movie URL from the portal file list.
+async function fetchMovieVodUrl(movieId, pin = '0000') {
     await authenticate();
 
-    // Step 1: Get file list for this movie
     const fileListResult = await apiRequest({
         type: 'vod',
         action: 'get_ordered_list',
@@ -726,27 +781,6 @@ async function createVodStreamUrl(movieId, pin = '0000') {
         password: pin
     });
 
-    // [SUBTITLE MYSTERY] Log the complete Stalker portal response to check for subtitles
-    console.log(`[VOD MOVIE] [STALKER RESPONSE CHECK] Full response structure:`, JSON.stringify(fileListResult?.js, null, 2).substring(0, 2000));
-
-    // Check for any subtitle-related fields in the response
-    const jsData = fileListResult?.js || {};
-    const subtitleFields = ['subtitles', 'subtitle', 'srt', 'sub', 'subs', 'caption', 'captions', 'text_tracks'];
-    for (const field of subtitleFields) {
-        if (jsData[field] !== undefined) {
-            console.log(`[VOD MOVIE] [STALKER SUBTITLES] ⚠️ Found "${field}" in response:`, JSON.stringify(jsData[field]));
-        }
-        if (jsData.data?.[0]?.[field] !== undefined) {
-            console.log(`[VOD MOVIE] [STALKER SUBTITLES] ⚠️ Found "${field}" in data[0]:`, JSON.stringify(jsData.data[0][field]));
-        }
-    }
-
-    // Log all keys in the response for debugging
-    console.log(`[VOD MOVIE] [STALKER SUBTITLES] Response keys:`, Object.keys(jsData));
-    if (jsData.data?.[0]) {
-        console.log(`[VOD MOVIE] [STALKER SUBTITLES] data[0] keys:`, Object.keys(jsData.data[0]));
-    }
-
     const fileData = fileListResult?.js?.data || fileListResult?.js || [];
 
     if (!fileData.length) {
@@ -755,34 +789,15 @@ async function createVodStreamUrl(movieId, pin = '0000') {
         throw err;
     }
 
-    // Check if this is a series (has seasons) - skip season entries
+    // A series returns season entries instead of a playable file.
     const firstEntry = Array.isArray(fileData) ? fileData[0] : fileData;
-
     if (firstEntry && (firstEntry.is_season || (firstEntry.season_number !== undefined && !firstEntry.url && !firstEntry.cmd))) {
         throw new Error('This is a series with seasons, not a standalone movie. Please select a specific episode.');
     }
 
-    // Find URL in file entry (try multiple fields)
-    // Skip season/episode entries when looking for direct URLs
-    let vodUrl = '';
-    for (const entry of (Array.isArray(fileData) ? fileData : [fileData])) {
-        // Skip season/episode entries
-        if (entry.is_season || entry.is_episode) {
-            continue;
-        }
-
-        for (const field of ['cmd', 'url', 'path', 'stream_url', 'link']) {
-            const candidate = entry[field];
-            if (candidate && typeof candidate === 'string' && (candidate.includes('http') || candidate.startsWith('/'))) {
-                vodUrl = candidate;
-                break;
-            }
-        }
-        if (vodUrl) break;
-    }
+    const vodUrl = pickPlayableUrl(fileData, { skipSeasonEntries: true });
 
     if (!vodUrl) {
-        // Log available keys for debugging
         const entry0 = Array.isArray(fileData) ? fileData[0] : fileData;
         const availableKeys = entry0 ? Object.keys(entry0) : [];
         console.error(`[VOD] File entry keys: ${availableKeys.join(', ')}`);
@@ -791,21 +806,95 @@ async function createVodStreamUrl(movieId, pin = '0000') {
         throw err;
     }
 
-    // Step 2: Get fresh token from IPTV (LESSON: tokens expire quickly, refresh for each VOD!)
-    // Portal locks tokens to specific stream URLs, so we need a fresh token for each VOD stream
-    // CRITICAL: Force refresh for VOD - tokens are locked to specific URLs!
-    const token = await getStreamToken(true);
+    return vodUrl;
+}
 
-    // Step 3: Append token to VOD URL (check if already has token like QiTV does)
-    let finalUrl = vodUrl;
-    if (!vodUrl.includes('token=')) {
-        const separator = vodUrl.includes('?') ? '&' : '?';
-        finalUrl = `${vodUrl}${separator}token=${token}`;
-    } else {
-    }
-
-    console.log(`[VOD] Created stream URL for movie ${movieId}: ${finalUrl.substring(0, 100)}...`);
+/**
+ * Tokenized episode stream URL (cached per episode + pin).
+ * `refresh` bypasses the cached URL and mints a fresh token (frontend sends
+ * `_refresh=<ts>` after a 403). Tokens are URL-locked, so the token is always
+ * force-refreshed when a URL is (re)built.
+ */
+async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000', { refresh = false } = {}) {
+    const key = vodEpisodeKey(seriesId, seasonId, episodeId, pin);
+    const finalUrl = await vodLinkCache.resolve(key, {
+        refresh,
+        fetchVodUrl: () => fetchEpisodeVodUrl(seriesId, seasonId, episodeId, pin),
+        mintToken: () => getStreamToken(true)
+    });
+    // Mint/hit/refresh is already logged by vod-link-cache ([VOD CACHE] ...).
     return finalUrl;
+}
+
+/**
+ * Tokenized movie stream URL (cached per movie + pin). See createEpisodeStreamUrl.
+ */
+async function createVodStreamUrl(movieId, pin = '0000', { refresh = false } = {}) {
+    const key = vodMovieKey(movieId, pin);
+    const finalUrl = await vodLinkCache.resolve(key, {
+        refresh,
+        fetchVodUrl: () => fetchMovieVodUrl(movieId, pin),
+        mintToken: () => getStreamToken(true)
+    });
+    return finalUrl;
+}
+
+/**
+ * True when the CDN's answer means the tokenized URL is dead: 401/403 (token
+ * killed by another portal client or expired ahead of the cache TTL) or no
+ * response at all (network error). 404/5xx are not token problems, so the
+ * cached URL is kept for those.
+ * @param {number|null|undefined} status
+ */
+function isUpstreamAuthRejection(status) {
+    return status == null || status === 401 || status === 403;
+}
+
+/**
+ * Drop the cached tokenized stream URL for one title so the next manifest
+ * request re-mints instead of serving a dead URL for up to the stream TTL.
+ * Mirrors the key choice of createVodStreamUrl/createEpisodeStreamUrl: a
+ * season+episode pair is an episode, anything else is a movie.
+ * @returns {string} the invalidated cache key
+ */
+function invalidateVodStream({ movieId, seasonId, episodeId, pin = '0000' }) {
+    const key = seasonId && episodeId
+        ? vodEpisodeKey(movieId, seasonId, episodeId, pin)
+        : vodMovieKey(movieId, pin);
+    vodLinkCache.invalidateStream(key);
+    console.log(`[VOD CACHE] invalidated ${key} (upstream rejected the stream URL)`);
+    return key;
+}
+
+/**
+ * Fetch the upstream manifest/stream for a tokenized VOD URL. When the CDN
+ * rejects the URL (401/403) or the fetch fails outright, the cached URL for
+ * `title` is invalidated before the caller answers, so a native-HLS TV (no
+ * `_refresh` loop) or a second client gets a fresh token on its next request.
+ * Network errors are rethrown for the route's catch (500).
+ * @param {string} streamUrl
+ * @param {{ movieId: string, seasonId?: string, episodeId?: string, pin?: string }} title
+ * @param {string} tag log prefix, e.g. '[VOD]'
+ */
+async function fetchVodManifest(streamUrl, title, tag) {
+    let streamResponse;
+    try {
+        streamResponse = await fetch(streamUrl, {
+            headers: {
+                'User-Agent': CONFIG.userAgent,
+                'Referer': BASE_URL + '/',
+            },
+            agent: streamUrl.startsWith('https') ? httpsAgent : undefined
+        });
+    } catch (err) {
+        console.error(`${tag} Upstream fetch failed: ${err.message}`);
+        invalidateVodStream(title);
+        throw err;
+    }
+    if (!streamResponse.ok && isUpstreamAuthRejection(streamResponse.status)) {
+        invalidateVodStream(title);
+    }
+    return streamResponse;
 }
 
 // =============================================================================
@@ -1076,6 +1165,7 @@ app.get('/vod-playlist.m3u', async (req, res) => {
 
         for (const cat of topCategories) {
             if (cat.id === '*') continue; // Skip "All" category
+            if (isCamCategory(cat.title)) continue;
 
             console.log(`[VOD M3U] Fetching category: ${cat.title}`);
             const vodList = await getVodList(cat.id, 1);
@@ -1085,6 +1175,8 @@ app.get('/vod-playlist.m3u', async (req, res) => {
                 const year = item.year || '';
                 const logo = item.screenshot_uri || item.logo || '';
                 const group = cat.title || 'Movies';
+
+                if (isCamVodItem(item, categories) || isCamCategory(cat.title)) continue;
 
                 // Check if this is a series (has seasons/episodes)
                 const isSeriesItem = await isSeries(item.id);
@@ -1208,20 +1300,13 @@ app.get('/vod/:id', async (req, res) => {
         const seasonId = req.query.season_id;
         const episodeId = req.query.episode_id;
         const pin = req.query.pin || '0000';
+        // `_refresh=<ts>` (sent by the player after a 403) bypasses the cached stream URL.
+        const refresh = hasRefreshParam(req.query);
 
         // Handle episode playback (like QiTV)
         if (seasonId && episodeId) {
-            console.log(`[VOD] ========== STREAM REQUEST ==========`);
-            console.log(`[VOD] Creating link for episode: series=${movieId}, season=${seasonId}, episode=${episodeId}`);
-            console.log(`[VOD] [SUBTITLE MYSTERY] This video stream is proxied AS-IS from Stalker portal`);
-            console.log(`[VOD] [SUBTITLE MYSTERY] iptv-proxy does NOT embed/add subtitles to this stream`);
-            console.log(`[VOD] [SUBTITLE MYSTERY] If IPTV box shows subtitles, they come from:`);
-            console.log(`[VOD] [SUBTITLE MYSTERY]   1. Embedded in video file (soft subs) - check stream info`);
-            console.log(`[VOD] [SUBTITLE MYSTERY]   2. IPTV app's own OpenSubtitles integration`);
-            console.log(`[VOD] [SUBTITLE MYSTERY]   3. Stalker portal operator added subtitle support`);
-            const streamUrl = await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin);
-            console.log(`[VOD] [SUBTITLE MYSTERY] Actual stream URL from Stalker: ${streamUrl.substring(0, 100)}...`);
-            console.log(`[VOD] [SUBTITLE MYSTERY] Stalker portal: ${process.env.STB_HOSTNAME}`);
+            console.log(`[VOD] Creating link for episode: series=${movieId}, season=${seasonId}, episode=${episodeId}${refresh ? ' (refresh)' : ''}`);
+            const streamUrl = await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh });
 
             // Parse base URL for rewriting relative URLs
             const urlObj = new URL(streamUrl);
@@ -1229,13 +1314,7 @@ app.get('/vod/:id', async (req, res) => {
 
             console.log(`[VOD] Proxying episode: ${streamUrl}`);
 
-            const streamResponse = await fetch(streamUrl, {
-                headers: {
-                    'User-Agent': CONFIG.userAgent,
-                    'Referer': BASE_URL + '/',
-                },
-                agent: streamUrl.startsWith('https') ? httpsAgent : undefined
-            });
+            const streamResponse = await fetchVodManifest(streamUrl, { movieId, seasonId, episodeId, pin }, '[VOD]');
 
             if (!streamResponse.ok) {
                 console.error(`[VOD] Upstream error: ${streamResponse.status}`);
@@ -1260,8 +1339,8 @@ app.get('/vod/:id', async (req, res) => {
         }
 
         // Regular movie playback
-        console.log(`[VOD] Creating link for movie: ${movieId}`);
-        const streamUrl = await createVodStreamUrl(movieId, pin);
+        console.log(`[VOD] Creating link for movie: ${movieId}${refresh ? ' (refresh)' : ''}`);
+        const streamUrl = await createVodStreamUrl(movieId, pin, { refresh });
 
         // Parse base URL for rewriting relative URLs
         const urlObj = new URL(streamUrl);
@@ -1269,13 +1348,7 @@ app.get('/vod/:id', async (req, res) => {
 
         console.log(`[VOD] Proxying: ${streamUrl}`);
 
-        const streamResponse = await fetch(streamUrl, {
-            headers: {
-                'User-Agent': CONFIG.userAgent,
-                'Referer': BASE_URL + '/',
-            },
-            agent: streamUrl.startsWith('https') ? httpsAgent : undefined
-        });
+        const streamResponse = await fetchVodManifest(streamUrl, { movieId, pin }, '[VOD]');
 
         if (!streamResponse.ok) {
             console.error(`[VOD] Upstream error: ${streamResponse.status}`);
@@ -1314,22 +1387,17 @@ app.get('/vod-native/:id.m3u8', async (req, res) => {
         const seasonId = req.query.season_id;
         const episodeId = req.query.episode_id;
         const pin = req.query.pin || '0000';
+        const refresh = hasRefreshParam(req.query);
         const streamUrl = seasonId && episodeId
-            ? await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin)
-            : await createVodStreamUrl(movieId, pin);
+            ? await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh })
+            : await createVodStreamUrl(movieId, pin, { refresh });
 
         const urlObj = new URL(streamUrl);
         const streamBase = `${urlObj.protocol}//${urlObj.host}${urlObj.pathname.substring(0, urlObj.pathname.lastIndexOf('/') + 1)}`;
 
         console.log(`[VOD NATIVE] Proxying TV-native manifest: ${streamUrl}`);
 
-        const streamResponse = await fetch(streamUrl, {
-            headers: {
-                'User-Agent': CONFIG.userAgent,
-                'Referer': BASE_URL + '/',
-            },
-            agent: streamUrl.startsWith('https') ? httpsAgent : undefined
-        });
+        const streamResponse = await fetchVodManifest(streamUrl, { movieId, seasonId, episodeId, pin }, '[VOD NATIVE]');
 
         if (!streamResponse.ok) {
             console.error(`[VOD NATIVE] Upstream error: ${streamResponse.status}`);
@@ -1355,6 +1423,46 @@ app.get('/vod-native/:id.m3u8', async (req, res) => {
     }
 });
 
+// =============================================================================
+// IMAGE URL RESOLUTION
+// =============================================================================
+// Channel logos arrive from the portal as bare filenames (e.g. "73942.jpeg").
+// The portal serves them from <context>/misc/logos/<size>/ — verified live:
+// 120/320/original all return 200 (120px is smallest and suits tiles).
+// VOD screenshots arrive portal-absolute already
+// ("/stalker_portal/screenshots/...") and keep the old resolution.
+function resolveImageUrl(imageUrl) {
+    try {
+        // Absolute URL — use as-is
+        return new URL(imageUrl);
+    } catch (e) { /* not absolute, resolve relatively */ }
+
+    if (imageUrl.startsWith('/')) {
+        // Portal-absolute path — resolve at host root
+        return new URL(imageUrl, BASE_URL);
+    }
+
+    // Bare filename (or other relative ref) — channel logo dir.
+    // NOTE: trailing slash on the base keeps the context path; without it
+    // `new URL` would resolve to the host root and 404.
+    const rel = imageUrl.replace(/^\.\/+/, '');
+    const logoPath = rel.startsWith('misc/logos/') ? rel : `misc/logos/120/${rel}`;
+    return new URL(logoPath, BASE_URL + '/');
+}
+
+function resolveLogoFallbackUrl(imageUrl) {
+    // Single fallback for bare logo filenames: the original-size upload.
+    // Returns null for absolute URLs and already-qualified paths.
+    if (!imageUrl || imageUrl.startsWith('/')) return null;
+    try {
+        new URL(imageUrl);
+        return null;
+    } catch (e) { /* relative — eligible for fallback */ }
+    const rel = imageUrl.replace(/^\.\/+/, '');
+    if (rel.startsWith('misc/logos/')) return null;
+    return new URL(`misc/logos/original/${rel}`, BASE_URL + '/').toString();
+}
+
 // Image proxy (to avoid CORS issues)
 app.get('/api/image', async (req, res) => {
     try {
@@ -1366,20 +1474,9 @@ app.get('/api/image', async (req, res) => {
         // Decode URL if encoded
         imageUrl = decodeURIComponent(imageUrl);
 
-        // Construct full URL
-        let url;
-        try {
-            // Try parsing as absolute URL first
-            url = new URL(imageUrl);
-        } catch (e) {
-            // If relative URL (starts with /), prepend base URL
-            if (imageUrl.startsWith('/')) {
-                url = new URL(imageUrl, BASE_URL);
-            } else {
-                // Try prepending base URL for other relative URLs
-                url = new URL(imageUrl, BASE_URL);
-            }
-        }
+        // Construct full URL (bare channel-logo filenames resolve to the
+        // portal's misc/logos dir — see resolveImageUrl)
+        let url = resolveImageUrl(imageUrl);
 
         // Only allow images from the same domain or relative URLs
         const isSameDomain = url.hostname.includes(CONFIG.hostname) ||
@@ -1393,12 +1490,23 @@ app.get('/api/image', async (req, res) => {
 
         console.log(`[IMAGE PROXY] Fetching: ${url.toString()}`);
 
-        const imageResponse = await fetch(url.toString(), {
+        const fetchImage = (target) => fetch(target, {
             headers: {
                 'User-Agent': CONFIG.userAgent,
                 'Referer': BASE_URL + '/',
             }
         });
+
+        let imageResponse = await fetchImage(url.toString());
+
+        // Bare logo filenames resolve to the 120px variant; if the portal
+        // lacks that size for a file, retry once against the original upload.
+        const fallbackUrl = resolveLogoFallbackUrl(imageUrl);
+        if (imageResponse.status === 404 && fallbackUrl) {
+            console.log(`[IMAGE PROXY] 120px miss, trying original: ${fallbackUrl}`);
+            imageResponse = await fetchImage(fallbackUrl);
+            url = new URL(fallbackUrl);
+        }
 
         if (!imageResponse.ok) {
             console.error(`[IMAGE PROXY] Failed: ${imageResponse.status} for ${url.toString()}`);
@@ -1463,9 +1571,96 @@ app.get('/api/vod/most-watched', async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const result = await getVodList('*', page, null, 'top');
+        if (result && Array.isArray(result.movies)) {
+            result.movies = attachRatingsToTiles(result.movies);
+        }
         res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+
+// API: Incremental EN/HI catalog sync (must be before /api/vod/:categoryId)
+app.post('/api/vod/catalog/sync', express.json({ limit: '16kb' }), async (req, res) => {
+    try {
+        const full = req.query.full === '1' || req.query.full === 'true'
+            || (req.body && (req.body.full === true || req.body.full === '1'));
+        const result = await syncCatalog(
+            { getCategories, getVodList, cache: catalogCache },
+            { full }
+        );
+        if (result && result.skipped) {
+            return res.status(409).json(result);
+        }
+        res.json(result);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API: Catalog log stats
+app.get('/api/vod/catalog/stats', async (req, res) => {
+    try {
+        res.json({
+            stats: catalogCache.getStats(),
+            sync: getSyncStatus(),
+            catalogSyncVersion: catalogCache.getCatalogSyncVersion()
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API: Remove taste watch events (unwatch / accidental title) and drop rec_cache
+app.post('/api/vod/watch-events/remove', express.json({ limit: '32kb' }), (req, res) => {
+    try {
+        const ids = req.body && Array.isArray(req.body.ids) ? req.body.ids : [];
+        const names = req.body && Array.isArray(req.body.names) ? req.body.names : [];
+        let removed = catalogCache.removeWatchEventsByVodIds(ids);
+        for (const name of names) {
+            removed += catalogCache.removeWatchEventsByNameLike(name);
+        }
+        catalogCache.clearRecCache();
+        res.json({ ok: true, removed });
+    } catch (err) {
+        console.error('[API] watch-events/remove failed:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API: Playable recommendations (history in → For You / Because / Trending rows)
+app.post('/api/vod/recommendations', express.json({ limit: '256kb' }), async (req, res) => {
+    try {
+        const history = (req.body && Array.isArray(req.body.history))
+            ? req.body.history
+            : [];
+        const skipLlm = !!(req.body && (req.body.skipLlm === true || req.body.skip_llm === true));
+        const result = await buildRecommendations({
+            history,
+            cache: catalogCache,
+            getVodList,
+            skipLlm
+        });
+        res.json(result);
+    } catch (err) {
+        console.error('[API] recommendations failed:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API: Cache-only ratings.db lookup for painted VOD lists (no OMDb/TMDB)
+app.post('/api/vod/ratings/lookup', express.json({ limit: '64kb' }), (req, res) => {
+    try {
+        const ids = req.body && Array.isArray(req.body.ids) ? req.body.ids : [];
+        const result = lookupCachedRatings(ids, {
+            getCatalogItem: (id) => (typeof catalogCache.getItem === 'function'
+                ? catalogCache.getItem(id)
+                : null)
+        });
+        res.json(result);
+    } catch (err) {
+        console.error('[RATING LOOKUP] Error:', err.message);
+        res.status(500).json({ error: err.message, ratings: {}, hits: 0 });
     }
 });
 
@@ -1477,23 +1672,35 @@ app.get('/api/vod/:categoryId', async (req, res) => {
         const detectSeries = req.query.detect_series === 'true'; // Optional: detect which items are series
         const sortby = resolveVodSortby(req.query.sortby);
 
-        const result = await getVodList(req.params.categoryId, page, searchQuery, sortby);
+        const { value: result, status: cacheStatus } = await getVodListCached(req.params.categoryId, page, searchQuery, sortby);
+        res.set('X-Cache', cacheStatus);
 
         // Optionally detect series for frontend (can be expensive, so make it opt-in)
         if (detectSeries && result.movies && result.movies.length > 0) {
-            console.log('[API VOD] Detecting series in results...');
-            const moviesWithSeriesFlag = await Promise.all(
-                result.movies.map(async (movie) => {
-                    try {
-                        const isSer = await isSeries(movie.id);
-                        return { ...movie, is_series: isSer };
-                    } catch (err) {
-                        console.error(`[API VOD] Error detecting series for ${movie.id}:`, err.message);
-                        return { ...movie, is_series: false };
-                    }
-                })
-            );
-            result.movies = moviesWithSeriesFlag;
+            const categories = await getCategories('vod');
+            const listCategory = (categories || []).find((c) => String(c.id) === String(req.params.categoryId));
+            if (!isCamCategory(listCategory && listCategory.title)) {
+                console.log('[API VOD] Detecting series in results...');
+                const moviesWithSeriesFlag = await Promise.all(
+                    result.movies.map(async (movie) => {
+                        if (isCamVodItem(movie, categories)) {
+                            return { ...movie, is_series: false };
+                        }
+                        try {
+                            const isSer = await isSeries(movie.id);
+                            return { ...movie, is_series: isSer };
+                        } catch (err) {
+                            console.error(`[API VOD] Error detecting series for ${movie.id}:`, err.message);
+                            return { ...movie, is_series: false };
+                        }
+                    })
+                );
+                result.movies = moviesWithSeriesFlag;
+            }
+        }
+
+        if (result && Array.isArray(result.movies)) {
+            result.movies = attachRatingsToTiles(result.movies);
         }
 
         res.json(result);
@@ -1549,8 +1756,20 @@ app.get('/api/vod/:id/rating', async (req, res) => {
         const vodId = req.params.id;
         const queryTitle = typeof req.query.title === 'string' ? req.query.title.trim() : '';
         const queryYear = typeof req.query.year === 'string' ? req.query.year.trim() : '';
+        const queryCategory = typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
         console.log(`[RATING API] Request for VOD ${vodId}`);
+
+        if (isCamCategory(queryCategory)) {
+            return res.json({ rating: 'N/A', provider: null });
+        }
+
+        const catalogItem = typeof catalogCache.getItem === 'function'
+            ? catalogCache.getItem(vodId)
+            : null;
+        if (catalogItem && isCamVodItem(catalogItem)) {
+            return res.json({ rating: 'N/A', provider: null });
+        }
 
         let title = queryTitle;
         let year = queryYear || null;
@@ -1570,6 +1789,10 @@ app.get('/api/vod/:id/rating', async (req, res) => {
             const allMovies = vodResult?.js?.data || [];
             const vodItem = allMovies.find(item => String(item.id) === String(vodId));
 
+            if (vodItem && isCamVodItem(vodItem)) {
+                return res.json({ rating: 'N/A', provider: null });
+            }
+
             if (vodItem && vodItem.name && String(vodItem.id) === String(vodId)) {
                 title = vodItem.name;
                 year = year || vodItem.year || vodItem.added?.substring(0, 4);
@@ -1586,14 +1809,6 @@ app.get('/api/vod/:id/rating', async (req, res) => {
         // Fetch rating (uses cache + API)
         const ratingService = require('./services/rating-service');
         const ratingData = await ratingService.getRating(vodId, title, year);
-
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId: 'debug-session', runId: 'pre-fix', hypothesisId: 'H3', location: 'server.js:/api/vod/:id/rating', message: 'rating endpoint result', data: { vodId, title, year, rating: ratingData?.rating, provider: ratingData?.provider }, timestamp: Date.now() })
-        }).catch(() => { });
-        // #endregion
 
         if (!ratingData || ratingData.rating === 'N/A') {
             return res.json({ rating: 'N/A', provider: null });
@@ -1619,6 +1834,35 @@ app.get('/api/vod/:id/rating', async (req, res) => {
 
 const { getSubtitleService } = require('./services/subtitle-service');
 const subtitleCache = require('./services/subtitle-cache');
+
+function parseFourDigitYear(value) {
+    if (value == null) return null;
+    const match = String(value).match(/\b(\d{4})\b/);
+    if (!match) return null;
+    const year = Number(match[1]);
+    return year >= 1888 && year <= 2100 ? year : null;
+}
+
+/**
+ * Build the OpenSubtitles query from portal metadata.
+ * - Title: strip portal language/quality tags (`RAGEBAIT (English) (4K)` -> `RAGEBAIT`).
+ * - Year: prefer the ratings-cache year for this vodId; otherwise drop the
+ *   portal year when it is the current year or later (for recent titles the
+ *   portal's `year` is the *added* year, not the release year).
+ * @returns {{ query: string, year: string|null }}
+ */
+function resolveSubtitleSearchParams({ title, year, cachedYear = null, now = new Date() }) {
+    const rawTitle = String(title || '').trim();
+    const query = cleanTitleForApi(rawTitle) || rawTitle;
+
+    const fromCache = parseFourDigitYear(cachedYear);
+    if (fromCache) return { query, year: String(fromCache) };
+
+    const fromPortal = parseFourDigitYear(year);
+    if (!fromPortal) return { query, year: null };
+    if (fromPortal >= now.getFullYear()) return { query, year: null };
+    return { query, year: String(fromPortal) };
+}
 
 // API: Search for subtitles
 app.get('/api/subtitles/search', async (req, res) => {
@@ -1680,13 +1924,21 @@ app.get('/api/subtitles/search', async (req, res) => {
             });
         }
 
-        // Search OpenSubtitles
+        // Search OpenSubtitles with a cleaned title and a trustworthy year
+        const cachedRating = ratingCache.get(vodId);
+        const searchParams = resolveSubtitleSearchParams({
+            title,
+            year,
+            cachedYear: cachedRating && cachedRating.year ? cachedRating.year : null
+        });
+        console.log(`[SUBTITLES API] Query: "${searchParams.query}" year=${searchParams.year || 'omitted'} (portal title "${title}", portal year ${year || 'N/A'})`);
+
         const subtitleService = getSubtitleService();
         const results = await subtitleService.searchSubtitles({
-            query: title,
+            query: searchParams.query,
             season: season ? parseInt(season) : null,
             episode: episode ? parseInt(episode) : null,
-            year: year || null,
+            year: searchParams.year,
             languages: language
         });
 
@@ -1981,6 +2233,60 @@ app.delete('/api/subtitles/cache/:cacheId', async (req, res) => {
 // SEARCH API
 // =============================================================================
 
+const SEARCH_MAX_PORTAL_PAGES = 4;
+
+/**
+ * Portal pages a search may walk, derived from the query length. Every
+ * portal call is serialized >=500 ms apart behind one scheduler, so a typing
+ * burst of short prefixes (each one a full page) at 4 pages per keystroke
+ * would queue playback (file list + create_link) behind 6-8 s of search.
+ * Short prefixes are rarely what the user wants anyway.
+ *   < 3 chars -> 1 page, 3-4 chars -> 2 pages, otherwise SEARCH_MAX_PORTAL_PAGES.
+ * @param {string|null|undefined} query
+ */
+function searchPortalPageBudget(query) {
+    const length = typeof query === 'string' ? query.trim().length : 0;
+    if (length < 3) return 1;
+    if (length <= 4) return 2;
+    return SEARCH_MAX_PORTAL_PAGES;
+}
+
+/**
+ * Walk portal VOD search pages until `limit` results are collected, the
+ * portal reports no more pages, or the page cap is hit. Ids are deduped
+ * across pages (portal ordering can shift between requests).
+ * @param {(page: number) => Promise<object>} fetchPage getVodList-shaped page
+ * @param {{ limit: number, maxPages?: number }} options
+ */
+async function collectVodSearchResults(fetchPage, { limit, maxPages = SEARCH_MAX_PORTAL_PAGES }) {
+    const results = [];
+    const seen = new Set();
+
+    for (let page = 1; page <= maxPages; page++) {
+        const data = await fetchPage(page);
+        const movies = data && Array.isArray(data.movies) ? data.movies : [];
+        if (!movies.length) break;
+
+        for (const movie of movies) {
+            const id = movie && movie.id != null ? String(movie.id) : null;
+            if (id && seen.has(id)) continue;
+            if (id) seen.add(id);
+            results.push(movie);
+        }
+
+        if (results.length >= limit) break;
+
+        const pageCount = Number(data.page_count) || 0;
+        const totalItems = Number(data.total_items) || 0;
+        const maxPageItems = Number(data.max_page_items) || 0;
+        if (pageCount && page >= pageCount) break;
+        if (totalItems && results.length >= totalItems) break;
+        if (!pageCount && !totalItems && maxPageItems && movies.length < maxPageItems) break;
+    }
+
+    return results;
+}
+
 // API: Global search across all content (VOD and Live TV)
 app.get('/api/search', async (req, res) => {
     try {
@@ -2005,8 +2311,10 @@ app.get('/api/search', async (req, res) => {
         // Search VOD content (search across ALL categories using '*')
         if (type === 'all' || type === 'vod') {
             try {
-                const vodData = await getVodList('*', 1, searchQuery);
-                vodResults = vodData.movies || [];
+                vodResults = await collectVodSearchResults(
+                    (page) => getVodList('*', page, searchQuery),
+                    { limit, maxPages: searchPortalPageBudget(searchQuery) }
+                );
                 console.log(`[SEARCH] Found ${vodResults.length} VOD results`);
             } catch (err) {
                 console.error('[SEARCH] VOD search error:', err.message);
@@ -2028,7 +2336,7 @@ app.get('/api/search', async (req, res) => {
 
         // Combine and limit results
         const combinedResults = {
-            vod: vodResults.slice(0, limit),
+            vod: attachRatingsToTiles(vodResults.slice(0, limit)),
             live: liveResults.slice(0, limit),
             total: vodResults.length + liveResults.length,
             query: searchQuery
@@ -2127,6 +2435,9 @@ app.get('/api/debug/stalker-subtitles', async (req, res) => {
             });
 
             const jsData = createLinkResult?.js || {};
+            // A VOD create_link may mint a new portal token, which invalidates
+            // every cached VOD stream URL. Drop them so players re-mint.
+            vodLinkCache.dropAllStreams();
 
             results.tests.push({
                 test: 'create_link_vod',
@@ -2281,16 +2592,50 @@ function startServer(port, callback) {
         console.log('💡 Authentication happens on first request (lazy auth)');
         console.log('   Just like QiTV - no upfront rate limiting!');
         console.log('');
+        // Listen first; catalog sync is delayed background work (does not block bind).
+        startCatalogSyncScheduler({ getCategories, getVodList });
         if (callback) callback(null, server);
     });
     server.on('error', (err) => {
-        if (callback) callback(err);
+        console.error(`[LISTEN] Failed to bind ${HOST}:${port}: ${err.code || err.message}`);
+        if (callback) {
+            callback(err);
+            return;
+        }
+        process.exit(1);
     });
     return server;
 }
 
 if (require.main === module) {
-    startServer(PORT);
+    resolveDevBackend({ preferredPort: Number(PORT) })
+        .then((decision) => {
+            if (decision.action === 'reuse') {
+                holdProcess(`[LISTEN] Reusing healthy Express on ${decision.port}`);
+                return;
+            }
+            if (Number(decision.port) !== Number(PORT)) {
+                console.log(`[LISTEN] Port ${PORT} busy or unresponsive; binding ${decision.port}`);
+            }
+            startServer(decision.port, (err) => {
+                if (err) process.exit(1);
+            });
+        })
+        .catch((err) => {
+            console.error(`[LISTEN] ${err.message}`);
+            process.exit(1);
+        });
 }
 
-module.exports = { configure, startServer };
+module.exports = {
+    configure,
+    startServer,
+    resolveImageUrl,
+    resolveLogoFallbackUrl,
+    collectVodSearchResults,
+    searchPortalPageBudget,
+    SEARCH_MAX_PORTAL_PAGES,
+    invalidateVodStream,
+    isUpstreamAuthRejection,
+    resolveSubtitleSearchParams
+};

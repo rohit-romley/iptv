@@ -162,6 +162,40 @@ test('arrow keys move the caret while typing in search instead of seeking', asyn
   assert.equal(right.type, 'none');
 });
 
+test('F toggles fullscreen on the open player but not while typing or with modifiers', async () => {
+  const { resolveKeyboardShortcut } = await import('../../src/utils/keyboard-shortcuts.js');
+  const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };
+
+  const toggle = resolveKeyboardShortcut(keyEvent('f'), ui);
+  assert.equal(toggle.type, 'toggle-fullscreen');
+  assert.equal(toggle.preventDefault, true);
+  assert.equal(resolveKeyboardShortcut(keyEvent('F'), ui).type, 'toggle-fullscreen');
+
+  const find = resolveKeyboardShortcut({ ...keyEvent('f'), metaKey: true }, ui);
+  assert.equal(find.type, 'none');
+
+  const typing = resolveKeyboardShortcut(keyEvent('f', searchInputTarget()), { ...ui, searchOpen: true });
+  assert.equal(typing.type, 'none');
+
+  const idle = resolveKeyboardShortcut(keyEvent('f'), { ...ui, playerOpen: false });
+  assert.equal(idle.type, 'none');
+});
+
+test('Esc exits fullscreen instead of closing the player', async () => {
+  const { resolveKeyboardShortcut } = await import('../../src/utils/keyboard-shortcuts.js');
+  const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };
+
+  const exit = resolveKeyboardShortcut(keyEvent('Escape'), { ...ui, isFullscreen: true });
+  assert.equal(exit.type, 'exit-fullscreen');
+  assert.equal(exit.preventDefault, true);
+
+  const afterBrowserExit = resolveKeyboardShortcut(keyEvent('Escape'), { ...ui, suppressPlayerClose: true });
+  assert.equal(afterBrowserExit.type, 'none');
+
+  const close = resolveKeyboardShortcut(keyEvent('Escape'), ui);
+  assert.equal(close.type, 'close-player');
+});
+
 test('app keydown dispatcher uses the keyboard shortcut resolver', () => {
   const source = fs.readFileSync(MAIN_JS_PATH, 'utf8');
   assert.match(source, /resolveKeyboardShortcut/);
@@ -171,7 +205,11 @@ test('app keydown dispatcher uses the keyboard shortcut resolver', () => {
   assert.match(handler, /resolveKeyboardShortcut/);
   assert.match(handler, /closeVideoOverlay|close-player/);
   assert.match(handler, /toggleOverlayPlayback|toggle-play/);
+  assert.match(handler, /toggleVideoFullscreen|toggle-fullscreen/);
+  assert.match(handler, /exitRemoteFullscreen|exit-fullscreen/);
   assert.match(handler, /seek/);
+  assert.match(source, /videoFullscreen:\s*qs\('#video-fullscreen'\)/);
+  assert.match(source, /toggleVideoFullscreen/);
 });
 
 function extractMethod(source, methodName) {

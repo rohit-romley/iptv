@@ -30,22 +30,21 @@ test('VOD preview play button routes through handleVodItemClick (regression guar
 
   assert.ok(block, 'Could not locate preview play handler block in src/main.js');
   assert.equal(
-    block.includes('this.playVod(movie)'),
+    block.includes('this.playVod('),
     false,
-    'Preview play handler must not call this.playVod(movie) directly'
+    'Preview play handler must not call this.playVod directly'
   );
-  assert.equal(
-    block.includes('this.handleVodItemClick(movie)'),
-    true,
-    'Preview play handler must route through this.handleVodItemClick(movie)'
+  assert.ok(
+    /this\.handleVodItemClick\((movie|item)\)/.test(block),
+    'Preview play handler must route through this.handleVodItemClick'
   );
 });
 
 test('Card click path still routes through handleVodItemClick', () => {
   const source = fs.readFileSync(MAIN_JS_PATH, 'utf8');
-  const cardClickPattern = /if\s*\(movie\)\s*\{\s*this\.handleVodItemClick\(movie\);/;
+  const cardClickPattern = /if\s*\(type\s*===\s*'vod'\)\s*\{\s*await\s+this\.handleVodItemClick\((movie|item)\);/;
   assert.ok(
     cardClickPattern.test(source),
-    'Card click handler must call this.handleVodItemClick(movie)'
+    'Card click handler must call this.handleVodItemClick for VOD cards'
   );
 });

@@ -22,6 +22,12 @@
 | `TMDB_API_KEY` | (none) | TMDB API key (fallback ratings) |
 | `TMDB_READ_TOKEN` | (none) | TMDB read access token (alternative to API key) |
 | `OPENSUBTITLES_API_KEY` | (none) | OpenSubtitles API key for subtitles |
+| `CATALOG_SYNC_ON_START` | `true` | Background EN/HI catalog sync after server listen |
+| `CATALOG_SYNC_START_DELAY_MS` | `45000` | Delay before first background catalog sync |
+| `CATALOG_SYNC_INTERVAL_MS` | `21600000` (6h) | Interval between background catalog syncs |
+| `OPENROUTER_API_KEY` | (none) | OpenRouter API key for free-model rec rerank |
+| `OPENROUTER_HTTP_REFERER` | `http://localhost:5173` | Optional OpenRouter HTTP-Referer header |
+| `OPENROUTER_APP_TITLE` | `IPTV Web Player` | Optional OpenRouter X-Title header |
 
 ## Runtime Configuration (server.js CONFIG object)
 
@@ -75,30 +81,49 @@ CONFIG.FEATURES = {
     ENABLE_HTTPS_WARNING: true,
     ENABLE_BACKGROUND_VIDEO: true,
     ENABLE_SKELETON_LOADERS: true,
-    ENABLE_MOST_WATCHED: true
+    ENABLE_MOST_WATCHED: true,
+    ENABLE_RECOMMENDATIONS: true,
+    ENABLE_TV_DEBUG_LOG: resolveTvDebugLogEnabled({ search, userAgent }) // true only with ?tvdebug=1 or a TV user-agent
 }
 ```
 
-## Local Development Setup
+`ENABLE_MINI_PLAYER` now controls the static **resume card** (`#mini-player.is-resume-card`, 30 s auto-dismiss) — there is no second `<video>` element any more.
 
-Preferred one-command start (backend + Vite together):
+### Build (`vite.config.js`)
+- `build.rollupOptions.output.manualChunks`: `hls` (hls.js), `swiper`, `vendor` (other node_modules) → modern bundle `index` ≈ 224 kB + `hls` ≈ 532 kB + `swiper` ≈ 73 kB (was one 804 kB `index`).
+- `@vitejs/plugin-legacy` with `modernPolyfills: false` (modern browsers no longer download the 108 kB polyfill chunk); legacy chunks/polyfills for `chrome 56` (TVIP) unchanged.
+- Frontend `logger.js` persists only the last 50 WARN+ entries to `localStorage.iptv_logs`, debounced 1.5 s, without `url`/`userAgent` per entry (was 100 entries of every level re-serialised synchronously on each log call).
+
+Vite API proxy target defaults to `http://localhost:3000`. Packaged **IPTV Web Player** (Electron) often binds `127.0.0.1:3000` first, so a bare `vite` / old `dev:local` 404s recommendations, ratings lookup, remote events, and can 500 most-watched.
+
+`npm run dev:local` (`scripts/dev-local.cjs`) prefers Express on **3001** and Vite on **5173** with `VITE_API_TARGET` pointed at the live API port. Leave Electron on 3000.
+
+- If `:3001` already serves a healthy `/health` (`{ status: "ok" }`), reuse it and only start Vite.
+- If `:3001` is busy but unresponsive (or not this proxy), try `3002`, `3003`, … and point Vite at that port.
+- An unresponsive `server.js` in this repo on `:3001` is SIGTERM'd so a fresh current server can bind `:3001`.
+- Stale Vite from this repo on `:5173` / `:5174` is killed so the UI stays on **http://localhost:5173**.
+- `node server.js` no longer treats `EADDRINUSE` as a silent exit 0 (that left Vite orphaned).
 
 ```bash
 npm run dev:local
 ```
 
-Then open **http://localhost:5173** (Vite UI; API/stream proxied to Express on 3000).
+Or two terminals:
+
+```bash
+PORT=3001 CATALOG_SYNC_ON_START=false node server.js
+VITE_API_TARGET=http://localhost:3001 npm run dev
+```
+
+Then open **http://localhost:5173**.
 
 ```bash
 # 1. Create .env file with required variables
 # 2. Install dependencies
 npm install
-# 3. Alternative: start backend and frontend separately
-npm start          # Express on port 3000
-npm run dev        # Vite on port 5173
 ```
 
-**Local run (2026-08-20):** `npm run dev:local` is running. Express `0.0.0.0:3000`, Vite `http://localhost:5173/` (LAN `http://10.0.0.59:5173/`). `.env` present. Node in this session was v24.15.0 (`.nvmrc` is 20.18.3).
+**Local run (2026-09-09):** Electron on `:3000`. Current Express on `0.0.0.0:3001` (`/health` and `/api/vod/categories` 200). Vite on `http://localhost:5173/` via `npm run dev:local`.
 
 ## Production Deployment (Render.com)
 

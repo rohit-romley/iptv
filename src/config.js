@@ -3,6 +3,28 @@
  * Central configuration constants
  */
 
+/** Smart-TV user agents that get the verbose /api/tv-debug/log telemetry. */
+export const TV_USER_AGENT_RE = /Tizen|Web0S|WebOS|SmartTV|SMART-TV|BRAVIA|HbbTV|NetCast/i;
+
+/**
+ * TV debug telemetry (heartbeat + every media event) is for TV receivers.
+ * Desktops only get it with `?tvdebug=1` in the URL.
+ */
+export function resolveTvDebugLogEnabled({ search = '', userAgent = '' } = {}) {
+  const query = String(search || '');
+  const flag = query.match(/[?&]tvdebug=([^&]*)/);
+  if (flag) {
+    return flag[1] === '1' || flag[1] === 'true';
+  }
+  return TV_USER_AGENT_RE.test(String(userAgent || ''));
+}
+
+function detectTvDebugLogEnabled() {
+  const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
+  const userAgent = typeof navigator !== 'undefined' && navigator ? navigator.userAgent : '';
+  return resolveTvDebugLogEnabled({ search, userAgent });
+}
+
 export const CONFIG = {
   // API Configuration
   API: {
@@ -34,6 +56,9 @@ export const CONFIG = {
     WATCH_HISTORY: 'iptv_watch_history',
     MY_LIST: 'iptv_my_list',
     PLAYBACK_POSITIONS: 'iptv_playback_positions',
+    PLAYBACK_CATALOG: 'iptv_playback_catalog',
+    EPISODE_PROGRESS: 'iptv_episode_progress',
+    WATCHED_OVERRIDES: 'iptv_watched_overrides',
     LOGS: 'iptv_logs'
   },
 
@@ -81,7 +106,10 @@ export const CONFIG = {
     ENABLE_HTTPS_WARNING: true,
     ENABLE_BACKGROUND_VIDEO: true,
     ENABLE_SKELETON_LOADERS: true,
-    ENABLE_MOST_WATCHED: true
+    ENABLE_MOST_WATCHED: true,
+    ENABLE_RECOMMENDATIONS: true,
+    // G9: verbose TV telemetry only on TVs or with ?tvdebug=1.
+    ENABLE_TV_DEBUG_LOG: detectTvDebugLogEnabled()
   },
 
   // Protocol Detection

@@ -4,11 +4,18 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { shouldKeepHistoryItem } from '../utils/watch-status.js';
+import { stripLegacyCategorySuffix } from './continue-watching.js';
+import { resolveVodSortby, vodListCacheKey } from '../utils/vod-sort-ui.js';
+import { pruneVodMoviesCache } from '../utils/vod-cache.js';
 
 const STORAGE_KEYS = {
   WATCH_HISTORY: 'iptv_watch_history',
   MY_LIST: 'iptv_my_list',
   PLAYBACK_POSITIONS: 'iptv_playback_positions',
+  PLAYBACK_CATALOG: 'iptv_playback_catalog',
+  EPISODE_PROGRESS: 'iptv_episode_progress',
+  WATCHED_OVERRIDES: 'iptv_watched_overrides',
   // API data caching
   CHANNELS_CACHE: 'iptv_channels_cache',
   CATEGORIES_CACHE: 'iptv_categories_cache',
@@ -27,7 +34,12 @@ class StorageService {
       const history = localStorage.getItem(STORAGE_KEYS.WATCH_HISTORY);
       const parsed = history ? JSON.parse(history) : [];
       logger.debug('Retrieved watch history', { count: parsed.length }, 'GENERAL');
-      return parsed;
+      // Older records carry ` - ENGLISH | CATEGORY` in the name; clean on read.
+      return Array.isArray(parsed)
+        ? parsed.map((entry) => (entry && typeof entry.name === 'string'
+          ? { ...entry, name: stripLegacyCategorySuffix(entry.name) || entry.name }
+          : entry))
+        : [];
     } catch (error) {
       logger.error('Failed to get watch history', { error: error.message }, 'GENERAL');
       return [];
@@ -69,6 +81,67 @@ class StorageService {
       }, 'GENERAL');
       return false;
     }
+  }
+
+  removeFromWatchHistory(id, type) {
+    try {
+      const history = this.getWatchHistory();
+      const next = history.filter((item) => {
+        if (!item || item.id == null) return false;
+        if (String(item.id) !== String(id)) return true;
+        if (type && item.type && String(item.type) !== String(type)) return true;
+        return false;
+      });
+      localStorage.setItem(STORAGE_KEYS.WATCH_HISTORY, JSON.stringify(next));
+      logger.info('Removed from watch history', { id, type, remaining: next.length }, 'GENERAL');
+      return history.length !== next.length;
+    } catch (error) {
+      logger.error('Failed to remove from watch history', { id, type, error: error.message }, 'GENERAL');
+      return false;
+    }
+  }
+
+  /**
+   * Drop click-only / short-play rows from taste history.
+   * Copies catalog fields into playback catalog first so Continue Watching
+   * can still use in-progress titles that are not taste-eligible.
+   */
+  pruneWatchHistoryToThresholds() {
+    const history = this.getWatchHistory();
+    const overrides = this.getWatchedOverrides();
+    const removedIds = [];
+    const kept = [];
+
+    for (const item of history) {
+      if (item && item.id != null && item.id !== '') {
+        this.rememberPlaybackCatalog(item, { touchTimestamp: false });
+      }
+      const keep = shouldKeepHistoryItem({
+        item,
+        override: item && item.id != null ? overrides[String(item.id)] : null,
+        moviePosition: item ? this.getPlaybackPosition(item.id, item.type || 'vod') : null,
+        episodePositions: item ? this.getEpisodeProgressList(item.id) : []
+      });
+      if (keep) {
+        kept.push(item);
+      } else if (item && item.id != null && item.id !== '') {
+        removedIds.push(String(item.id));
+      }
+    }
+
+    if (removedIds.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.WATCH_HISTORY, JSON.stringify(kept));
+        logger.info('Pruned watch history to watched thresholds', {
+          removed: removedIds.length,
+          kept: kept.length
+        }, 'GENERAL');
+      } catch (error) {
+        logger.error('Failed to prune watch history', { error: error.message }, 'GENERAL');
+      }
+    }
+
+    return { removed: removedIds.length, kept: kept.length, removedIds };
   }
 
   clearWatchHistory() {
@@ -242,6 +315,159 @@ class StorageService {
         duration,
         error: error.message
       }, 'GENERAL');
+      return false;
+    }
+  }
+
+  getAllPlaybackPositions() {
+    try {
+      const positions = localStorage.getItem(STORAGE_KEYS.PLAYBACK_POSITIONS);
+      return positions ? JSON.parse(positions) : {};
+    } catch (error) {
+      logger.error('Failed to read playback positions', { error: error.message }, 'GENERAL');
+      return {};
+    }
+  }
+
+  getPlaybackCatalogMap() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.PLAYBACK_CATALOG);
+      return raw ? JSON.parse(raw) : {};
+    } catch (error) {
+      logger.error('Failed to read playback catalog', { error: error.message }, 'GENERAL');
+      return {};
+    }
+  }
+
+  rememberPlaybackCatalog(item, options = {}) {
+    if (!item || item.id == null || item.id === '') return false;
+    const touchTimestamp = options.touchTimestamp !== false;
+    try {
+      const map = this.getPlaybackCatalogMap();
+      const key = String(item.id);
+      const prev = map[key] && typeof map[key] === 'object' ? map[key] : {};
+      map[key] = {
+        ...prev,
+        id: item.id,
+        type: item.type || prev.type || 'vod',
+        name: item.name || prev.name,
+        screenshot_uri: item.screenshot_uri || prev.screenshot_uri,
+        logo: item.logo || prev.logo,
+        description: item.description || prev.description,
+        overview: item.overview || prev.overview,
+        year: item.year || prev.year,
+        category_name: item.category_name || prev.category_name,
+        tv_genre_id: item.tv_genre_id || prev.tv_genre_id,
+        director: item.director || prev.director,
+        actors: item.actors || prev.actors,
+        kind: item.kind || prev.kind,
+        timestamp: touchTimestamp ? Date.now() : (prev.timestamp || Date.now())
+      };
+      localStorage.setItem(STORAGE_KEYS.PLAYBACK_CATALOG, JSON.stringify(map));
+      return true;
+    } catch (error) {
+      logger.error('Failed to remember playback catalog', {
+        id: item.id,
+        error: error.message
+      }, 'GENERAL');
+      return false;
+    }
+  }
+
+  getPlaybackCatalogItems() {
+    return Object.values(this.getPlaybackCatalogMap())
+      .filter((item) => item && item.id != null && item.name)
+      .map((item) => ({ ...item, name: stripLegacyCategorySuffix(item.name) || item.name }))
+      .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
+  }
+
+  getAllEpisodeProgress() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.EPISODE_PROGRESS);
+      return raw ? JSON.parse(raw) : {};
+    } catch (error) {
+      logger.error('Failed to read episode progress', { error: error.message }, 'GENERAL');
+      return {};
+    }
+  }
+
+  getEpisodeProgressMap(seriesId) {
+    if (seriesId == null || seriesId === '') return {};
+    const all = this.getAllEpisodeProgress();
+    const row = all[String(seriesId)];
+    return row && typeof row === 'object' ? row : {};
+  }
+
+  getEpisodeProgressList(seriesId) {
+    return Object.entries(this.getEpisodeProgressMap(seriesId)).map(([episodeId, data]) => ({
+      episodeId,
+      ...(data && typeof data === 'object' ? data : {})
+    }));
+  }
+
+  setEpisodeProgress(seriesId, episodeId, position, duration, extra = {}) {
+    if (seriesId == null || seriesId === '' || episodeId == null || episodeId === '') return false;
+    try {
+      const all = this.getAllEpisodeProgress();
+      const sid = String(seriesId);
+      const eid = String(episodeId);
+      if (!all[sid] || typeof all[sid] !== 'object') all[sid] = {};
+      const prev = all[sid][eid] && typeof all[sid][eid] === 'object' ? all[sid][eid] : {};
+      // G6: keep S/E numbers so Continue Watching can label "S1 · E3 · 12 min left".
+      const seasonNumber = extra.season_number != null && extra.season_number !== ''
+        ? extra.season_number
+        : prev.season_number;
+      const episodeNumber = extra.episode_number != null && extra.episode_number !== ''
+        ? extra.episode_number
+        : prev.episode_number;
+      all[sid][eid] = {
+        position,
+        duration,
+        timestamp: Date.now(),
+        ...(seasonNumber != null ? { season_number: seasonNumber } : {}),
+        ...(episodeNumber != null ? { episode_number: episodeNumber } : {})
+      };
+      localStorage.setItem(STORAGE_KEYS.EPISODE_PROGRESS, JSON.stringify(all));
+      return true;
+    } catch (error) {
+      logger.error('Failed to set episode progress', {
+        seriesId,
+        episodeId,
+        error: error.message
+      }, 'GENERAL');
+      return false;
+    }
+  }
+
+  getWatchedOverrides() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.WATCHED_OVERRIDES);
+      return raw ? JSON.parse(raw) : {};
+    } catch (error) {
+      logger.error('Failed to read watched overrides', { error: error.message }, 'GENERAL');
+      return {};
+    }
+  }
+
+  getWatchedOverride(id) {
+    if (id == null || id === '') return null;
+    return this.getWatchedOverrides()[String(id)] || null;
+  }
+
+  setWatchedOverride(id, value) {
+    if (id == null || id === '') return false;
+    try {
+      const all = this.getWatchedOverrides();
+      const key = String(id);
+      if (value == null) {
+        delete all[key];
+      } else {
+        all[key] = value;
+      }
+      localStorage.setItem(STORAGE_KEYS.WATCHED_OVERRIDES, JSON.stringify(all));
+      return true;
+    } catch (error) {
+      logger.error('Failed to set watched override', { id, value, error: error.message }, 'GENERAL');
       return false;
     }
   }
@@ -423,20 +649,23 @@ class StorageService {
     }
   }
 
-  getCachedVodMovies(categoryId) {
+  getCachedVodMovies(categoryId, sortby) {
     try {
       const cached = localStorage.getItem(STORAGE_KEYS.VOD_MOVIES_CACHE);
       if (!cached) return null;
 
       const allCache = JSON.parse(cached);
-      const categoryCache = allCache[categoryId];
-      
+      const cacheKey = vodListCacheKey(categoryId, sortby);
+      const categoryCache = allCache[cacheKey]
+        || (resolveVodSortby(sortby) === 'added' ? allCache[categoryId] : null);
+
       if (!categoryCache) return null;
 
       const age = Date.now() - categoryCache.timestamp;
       
       logger.debug('Retrieved cached VOD movies', {
         categoryId,
+        cacheKey,
         count: categoryCache.data?.length || 0,
         ageMs: age,
         isStale: age > this.CACHE_TTL
@@ -457,7 +686,7 @@ class StorageService {
     }
   }
 
-  setCachedVodMovies(categoryId, data, pagination) {
+  setCachedVodMovies(categoryId, data, pagination, sortby) {
     try {
       let allCache = {};
       const existing = localStorage.getItem(STORAGE_KEYS.VOD_MOVIES_CACHE);
@@ -465,20 +694,48 @@ class StorageService {
         allCache = JSON.parse(existing);
       }
 
-      allCache[categoryId] = {
+      const cacheKey = vodListCacheKey(categoryId, sortby);
+      allCache[cacheKey] = {
         data,
         pagination,
         timestamp: Date.now()
       };
 
+      // Cap the cache (agent D's prune: new object, 20 entries / 1 MiB defaults).
+      allCache = pruneVodMoviesCache(allCache);
+
       localStorage.setItem(STORAGE_KEYS.VOD_MOVIES_CACHE, JSON.stringify(allCache));
       logger.debug('Cached VOD movies', {
         categoryId,
+        cacheKey,
         count: data.length || 0
       }, 'GENERAL');
       return true;
     } catch (error) {
       logger.error('Failed to cache VOD movies', {
+        categoryId,
+        error: error.message
+      }, 'GENERAL');
+      return false;
+    }
+  }
+
+  clearCachedVodMovies(categoryId, sortby) {
+    try {
+      const existing = localStorage.getItem(STORAGE_KEYS.VOD_MOVIES_CACHE);
+      if (!existing) return true;
+
+      const allCache = JSON.parse(existing);
+      const cacheKey = vodListCacheKey(categoryId, sortby);
+      delete allCache[cacheKey];
+      if (resolveVodSortby(sortby) === 'added') {
+        delete allCache[categoryId];
+      }
+
+      localStorage.setItem(STORAGE_KEYS.VOD_MOVIES_CACHE, JSON.stringify(allCache));
+      return true;
+    } catch (error) {
+      logger.error('Failed to clear cached VOD movies', {
         categoryId,
         error: error.message
       }, 'GENERAL');
@@ -498,6 +755,49 @@ class StorageService {
       logger.error('Failed to clear API cache', { error: error.message }, 'GENERAL');
       return false;
     }
+  }
+
+  /**
+   * Find a full cached VOD movie record by id, scanning every cached
+   * category bucket. Returns the record or null (no portal call).
+   */
+  findCachedVodMovieById(vodId) {
+    if (vodId == null || vodId === '') return null;
+    try {
+      const cached = localStorage.getItem(STORAGE_KEYS.VOD_MOVIES_CACHE);
+      if (!cached) return null;
+      const allCache = JSON.parse(cached);
+      const target = String(vodId);
+      for (const bucket of Object.values(allCache || {})) {
+        const list = bucket && bucket.data;
+        if (!Array.isArray(list)) continue;
+        const match = list.find((movie) => movie && movie.id != null && String(movie.id) === target);
+        if (match) return match;
+      }
+      return null;
+    } catch (error) {
+      logger.error('Failed to find cached VOD movie', {
+        vodId,
+        error: error.message
+      }, 'GENERAL');
+      return null;
+    }
+  }
+
+  /**
+   * B2: find a cached poster's image fields for a VOD id by scanning every
+   * cached category bucket. Used to backfill Continue Watching tiles whose
+   * playback-catalog records predate poster storage.
+   */
+  findCachedVodPoster(vodId) {
+    const match = this.findCachedVodMovieById(vodId);
+    if (match && (match.screenshot_uri || match.logo)) {
+      return {
+        screenshot_uri: match.screenshot_uri || match.logo || '',
+        logo: match.logo || match.screenshot_uri || ''
+      };
+    }
+    return null;
   }
 }
 

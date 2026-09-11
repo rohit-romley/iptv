@@ -29,6 +29,14 @@ class Logger {
     this.storageKey = 'iptv_logs';
     this.enableConsole = true;
     this.enableStorage = true;
+    // Persisted logs are for post-mortem only: keep a small, debounced
+    // WARN+ tail so every debug line does not re-serialise 100 entries
+    // (was ~49 KB written synchronously on each log call).
+    this.maxStoredLogs = 50;
+    this.persistDebounceMs = 1500;
+    this.persistTimer = null;
+    this.persistDirty = false;
+    window.addEventListener('pagehide', () => this.flushLogs());
     
     // Load persisted logs
     this.loadLogs();
@@ -92,9 +100,9 @@ class Logger {
       this.logs.shift(); // Remove oldest log
     }
 
-    // Persist to localStorage
-    if (this.enableStorage) {
-      this.persistLogs();
+    // Persist to localStorage (debounced, WARN+ only)
+    if (this.enableStorage && level >= LOG_LEVELS.WARN) {
+      this.schedulePersist();
     }
 
     return entry;
@@ -296,9 +304,35 @@ class Logger {
   }
 
   // Log persistence
+  schedulePersist() {
+    this.persistDirty = true;
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushLogs();
+    }, this.persistDebounceMs);
+  }
+
+  flushLogs() {
+    if (!this.persistDirty) return;
+    this.persistDirty = false;
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistLogs();
+  }
+
   persistLogs() {
     try {
-      const logsToStore = this.logs.slice(-100); // Store only last 100 logs
+      const warnLevel = Object.keys(LOG_LEVELS)[LOG_LEVELS.WARN];
+      const errorLevel = Object.keys(LOG_LEVELS)[LOG_LEVELS.ERROR];
+      const logsToStore = this.logs
+        .filter((entry) => entry.level === warnLevel || entry.level === errorLevel)
+        .slice(-this.maxStoredLogs)
+        // url/userAgent are identical for every entry in a session; drop them
+        // from storage to keep the payload small.
+        .map(({ userAgent, url, ...rest }) => rest);
       localStorage.setItem(this.storageKey, JSON.stringify(logsToStore));
     } catch (e) {
       // localStorage might be full or unavailable

@@ -38,6 +38,55 @@
     margin-top: 1rem;
 }
 
+/* Fatal stream error, shown by video-player.js showPlayerError(). Centered
+   over the video so a dead stream never looks like a black 0:00 pause.
+   pointer-events:none keeps the transport bar clickable for retry. */
+#video-error-message {
+    position: absolute;
+    left: 1rem;
+    right: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2001;
+    margin: 0 auto;
+    max-width: 46rem;
+    padding: 0.9rem 1.25rem;
+    text-align: center;
+    font-size: 1rem;
+    line-height: 1.5;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 8px;
+    pointer-events: none;
+}
+
+#video-error-message[hidden] {
+    display: none;
+}
+
+/* Retry button inside the error pill (token rejected repeatedly). The pill
+   itself is pointer-events:none; the button re-enables them. */
+.player-message-retry {
+    display: inline-block;
+    margin-left: 0.75rem;
+    padding: 0.35rem 0.9rem;
+    font: inherit;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent, #e50914);
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.player-message-retry:hover,
+.player-message-retry:focus-visible {
+    background: #f6121d;
+    outline: none;
+}
+
 /* Video Overlay - Netflix Style */
 .video-overlay {
     position: fixed;
@@ -96,6 +145,34 @@
 .video-overlay-player video {
     width: 100%;
     height: 100%;
+    object-fit: contain;
+}
+
+.video-overlay:fullscreen,
+.video-overlay:-webkit-full-screen,
+.video-overlay.remote-fullscreen-fallback {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    background: #000;
+    backdrop-filter: none;
+}
+
+.video-overlay:fullscreen .video-overlay-player,
+.video-overlay:-webkit-full-screen .video-overlay-player,
+.video-overlay.remote-fullscreen-fallback .video-overlay-player {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    aspect-ratio: auto;
+}
+
+.video-overlay:fullscreen .video-overlay-player video,
+.video-overlay:-webkit-full-screen .video-overlay-player video,
+.video-overlay.remote-fullscreen-fallback .video-overlay-player video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
 }
 
 #video-player-overlay::-webkit-media-controls {
@@ -205,6 +282,24 @@
     background: rgba(229, 9, 20, 0.85);
     border-color: var(--netflix-red);
     transform: scale(1.06);
+}
+
+.video-fullscreen-icon {
+    width: 22px;
+    height: 22px;
+    display: block;
+}
+
+.video-fullscreen-icon-exit {
+    display: none;
+}
+
+.video-fullscreen-btn.is-fullscreen .video-fullscreen-icon-enter {
+    display: none;
+}
+
+.video-fullscreen-btn.is-fullscreen .video-fullscreen-icon-exit {
+    display: block;
 }
 
 .video-volume-group {
@@ -372,9 +467,11 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 
+/* Search tiles are portrait like the row cards: VOD posters are 2:3 and were
+   getting head-cropped in the old 16:9 landscape box. */
 .search-result-image {
     width: 100%;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 2 / 3;
     background: var(--bg-darker);
     position: relative;
     overflow: hidden;
@@ -384,6 +481,14 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
+}
+
+/* Live channel results carry small square logos: letterbox instead of crop. */
+.search-result-item[data-type="live"] .search-result-image img {
+    object-fit: contain;
+    padding: 14%;
+    background: #141414;
 }
 
 .search-result-placeholder {
@@ -462,10 +567,128 @@
     animation: slideInUp 0.3s ease;
 }
 
-.mini-player video {
+/* Resume card - replaces the old mini video player at the same fixed spot.
+   <div class="mini-player is-resume-card active">
+     <button class="mini-player-close">✕</button>
+     <button class="mini-player-body">
+       <div class="mini-player-poster"><img></div>
+       <div class="mini-player-info">kicker / title / meta / progress</div>
+     </button>
+   </div> */
+.mini-player.is-resume-card {
+    width: 360px;
+    max-width: calc(100vw - 40px);
+    aspect-ratio: auto;
+    height: auto;
+    min-height: 96px;
+    background: rgba(20, 20, 20, 0.82);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.7);
+    cursor: default;
+    transition: transform var(--transition-base), box-shadow var(--transition-base);
+}
+
+.mini-player.is-resume-card.active {
+    display: flex;
+}
+
+.mini-player.is-resume-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.8);
+}
+
+.mini-player-body {
+    display: flex;
+    align-items: stretch;
+    gap: 0.75rem;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mini-player-poster {
+    flex-shrink: 0;
+    width: 64px;
+    height: 96px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #000;
+}
+
+.mini-player-poster img {
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
+}
+
+.mini-player-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.2rem;
+    padding: 0.5rem 2.5rem 0.6rem 0;
+}
+
+.mini-player-kicker {
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--netflix-red);
+}
+
+.mini-player-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mini-player-meta {
+    font-size: 0.75rem;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mini-player-progress {
+    height: 3px;
+    margin-top: 0.35rem;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.25);
+    overflow: hidden;
+}
+
+.mini-player-progress > span {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: var(--netflix-red);
+}
+
+.mini-player.is-resume-card .mini-player-close {
+    top: 6px;
+    right: 6px;
+    width: 32px;
+    height: 32px;
+    font-size: 0.9rem;
+    opacity: 0.85;
 }
 
 .mini-player-close {
@@ -523,6 +746,8 @@
 
 .subtitle-btn {
     display: none;
+    /* Controls bar is pointer-events:none: re-enable so CC clicks land here. */
+    pointer-events: auto;
     background: rgba(255, 255, 255, 0.2);
     border: 2px solid rgba(255, 255, 255, 0.5);
     color: white;
@@ -641,13 +866,6 @@
     background: var(--accent-hover);
     transform: translateY(-2px);
     box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
-}
-
-.quota-badge {
-    display: inline-block;
-    margin-left: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--text-dim);
 }
 
 .quota-low {
@@ -1013,7 +1231,37 @@
     }
 }
 
+/* Phones (390px): play, skip back/forward, mute, time, next, fullscreen must
+   all fit on one transport row - shrink the buttons and let the row wrap. */
+@media (max-width: 480px) {
+    .video-transport {
+        padding: 1.5rem 0.6rem 0.6rem;
+    }
 
+    .video-transport-row {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+
+    .video-transport-btn {
+        width: 34px;
+        height: 34px;
+        font-size: 0.8rem;
+    }
+
+    .video-fullscreen-icon {
+        width: 18px;
+        height: 18px;
+    }
+
+    .video-volume {
+        width: 48px;
+    }
+
+    .video-time {
+        font-size: 0.72rem;
+    }
+}
 
 .video-next-episode {
     background: rgba(0, 0, 0, 0.55);
@@ -1052,5 +1300,13 @@
         height: 38px;
         padding: 0 0.75rem;
         font-size: 0.75rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .video-next-episode {
+        height: 34px;
+        padding: 0 0.6rem;
+        font-size: 0.7rem;
     }
 }

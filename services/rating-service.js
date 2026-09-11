@@ -7,11 +7,31 @@
 
 const fetch = require('node-fetch');
 const ratingCache = require('./rating-cache');
+const { cleanTitleForApi, isGarbageRatingTitle } = require('./title-clean');
+const { pickBestTmdbMatch, cleanedTitleWithoutYear } = require('./title-matcher');
 
 // API keys from environment
 const OMDB_API_KEY = process.env.OMDB_API_KEY;
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_READ_TOKEN = process.env.TMDB_READ_TOKEN;
+
+// TMDB vote_average with 1-2 votes yields junk stars (10.0 / 1.0). Refuse to
+// serve a TMDB rating below this many votes — N/A beats a wrong star badge.
+const TMDB_MIN_VOTES_FOR_RATING = 5;
+
+/**
+ * Query title for OMDb/TMDB: portal tags removed AND trailing (YYYY) removed.
+ * The year travels in the dedicated y=/year param; leaving "(2025)" inside an
+ * exact-title query makes OMDb `t=` miss and pollutes TMDB matching.
+ */
+function queryTitleForApi(title) {
+    const stripped = cleanedTitleWithoutYear(title);
+    return stripped || cleanTitleForApi(title);
+}
+
+function hasRatingApiKeys() {
+    return !!(OMDB_API_KEY || TMDB_API_KEY || TMDB_READ_TOKEN);
+}
 
 /**
  * Normalize title for better matching
@@ -39,79 +59,17 @@ function normalizeTitle(title) {
         .trim();
 }
 
-const LANGUAGE_NAMES = [
-    'english', 'spanish', 'french', 'german', 'italian', 'portuguese',
-    'hindi', 'russian', 'arabic', 'korean', 'japanese', 'chinese',
-    'mandarin', 'cantonese', 'turkish', 'polish', 'dutch', 'swedish',
-    'norwegian', 'danish', 'finnish', 'greek', 'hebrew', 'thai',
-    'vietnamese', 'indonesian', 'malay', 'ukrainian', 'romanian',
-    'hungarian', 'czech', 'slovak', 'latin', 'urdu', 'punjabi',
-    'eng', 'spa', 'fre', 'ger', 'ita', 'por', 'rus', 'jpn', 'kor'
-];
-
-const QUALITY_TAGS = ['4k', 'uhd', 'hd', 'cam', '1080p', '720p', 'hdr'];
-
-function escapeRegExp(value) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function parenTagPattern(tags) {
-    const inner = tags.map(escapeRegExp).join('|');
-    return new RegExp(String.raw`\s*[(\[]\s*(?:${inner})\s*[)\]]\s*`, 'gi');
-}
-
-const LANGUAGE_ALT = LANGUAGE_NAMES.map(escapeRegExp).join('|');
-
-/**
- * Clean title for API queries.
- * CJS copy of src/utils/title-clean.js (do not import that ESM module from here).
- * @param {string|null|undefined} title
- * @returns {string}
- */
-function cleanTitleForApi(title) {
-    if (title == null) return '';
-
-    let cleaned = String(title);
-    cleaned = cleaned.replace(parenTagPattern(QUALITY_TAGS), ' ');
-    cleaned = cleaned.replace(parenTagPattern(LANGUAGE_NAMES), ' ');
-    cleaned = cleaned.replace(
-        new RegExp(String.raw`\s*[/|–—-]\s*(?:${LANGUAGE_ALT})\s*$`, 'i'),
-        ''
-    );
-    cleaned = cleaned.replace(/\s*[/|]+\s*$/g, '');
-    cleaned = cleaned.replace(/\s+/g, ' ').trim();
-    return cleaned;
-}
-
-/**
- * True for empty, audio-track labels ("English /"), language-only strings,
- * or titles with fewer than 2 letters after cleaning.
- * @param {string|null|undefined} title
- * @returns {boolean}
- */
-function isGarbageRatingTitle(title) {
-    if (title == null) return true;
-
-    const raw = String(title).trim();
-    if (!raw) return true;
-
-    const cleaned = cleanTitleForApi(raw);
-    if (!cleaned) return true;
-
-    const letterCount = (cleaned.match(/[A-Za-z]/g) || []).length;
-    if (letterCount < 2) return true;
-
-    const parts = cleaned
-        .split(/\s*[/|]\s*/)
-        .map((part) => part.trim().toLowerCase())
-        .filter(Boolean);
-
-    return parts.length > 0 && parts.every((part) => LANGUAGE_NAMES.includes(part));
-}
-
 /** @deprecated Use cleanTitleForApi */
 function cleanTitleForAPI(title) {
     return cleanTitleForApi(title);
+}
+
+/**
+ * Record why a provider lookup produced no rating. `diag` is an optional
+ * caller-owned object; the last reason written wins.
+ */
+function noteReason(diag, reason) {
+    if (diag) diag.reason = reason;
 }
 
 /**
@@ -119,25 +77,20 @@ function cleanTitleForAPI(title) {
  * @param {string} title - Movie/series title
  * @param {string} year - Release year
  * @param {string} type - 'movie' or 'series'
+ * @param {object} [diag] - Optional; receives `reason` when null is returned
  * @returns {object|null} - Rating data or null
  */
-async function fetchFromOMDb(title, year, type = 'movie') {
+async function fetchFromOMDb(title, year, type = 'movie', diag = null) {
     if (!OMDB_API_KEY) {
         console.warn('[OMDB] API key not configured');
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H3',location:'services/rating-service.js:fetchFromOMDb',message:'OMDB key missing',data:{hasKey:false,title,year,type},timestamp:Date.now()})
-        }).catch(()=>{});
-        // #endregion
+        noteReason(diag, 'no_key');
         return null;
     }
     
     try {
-        // Clean the title before querying
-        const cleanTitle = cleanTitleForApi(title);
-        
+        // Clean the title before querying (year goes in y=, not in the title)
+        const cleanTitle = queryTitleForApi(title);
+
         // Try exact title match first
         let url = `http://www.omdbapi.com/?apikey=${OMDB_API_KEY}&t=${encodeURIComponent(cleanTitle)}`;
         
@@ -155,6 +108,7 @@ async function fetchFromOMDb(title, year, type = 'movie') {
         
         if (!response.ok) {
             console.error(`[OMDB] HTTP error: ${response.status}`);
+            noteReason(diag, 'http_error');
             return null;
         }
         
@@ -162,6 +116,7 @@ async function fetchFromOMDb(title, year, type = 'movie') {
         
         if (data.Response === 'False') {
             console.log(`[OMDB] Not found: ${data.Error}`);
+            noteReason(diag, 'not_found');
             
             // If exact match fails, try search
             if (data.Error.includes('not found')) {
@@ -176,6 +131,7 @@ async function fetchFromOMDb(title, year, type = 'movie') {
         
         if (!rating || rating === 'N/A') {
             console.log(`[OMDB] No rating available for: ${title}`);
+            noteReason(diag, 'no_rating');
             return null;
         }
         
@@ -194,6 +150,7 @@ async function fetchFromOMDb(title, year, type = 'movie') {
         
     } catch (err) {
         console.error('[OMDB] Fetch error:', err.message);
+        noteReason(diag, 'fetch_error');
         return null;
     }
 }
@@ -279,24 +236,19 @@ async function searchOMDb(title, year, type = 'movie') {
  * @param {string} title - Movie/series title
  * @param {string} year - Release year
  * @param {string} type - 'movie' or 'series'
+ * @param {object} [diag] - Optional; receives `reason` when null is returned
  * @returns {object|null}
  */
-async function fetchFromTMDB(title, year, type = 'movie') {
+async function fetchFromTMDB(title, year, type = 'movie', diag = null) {
     if (!TMDB_READ_TOKEN && !TMDB_API_KEY) {
         console.warn('[TMDB] API key not configured');
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H3',location:'services/rating-service.js:fetchFromTMDB',message:'TMDB key missing',data:{hasReadToken:!!TMDB_READ_TOKEN,hasApiKey:!!TMDB_API_KEY,title,year,type},timestamp:Date.now()})
-        }).catch(()=>{});
-        // #endregion
+        noteReason(diag, 'no_key');
         return null;
     }
     
     try {
-        // Clean the title before querying
-        const cleanTitle = cleanTitleForApi(title);
+        // Clean the title before querying (year goes in year=, not in the title)
+        const cleanTitle = queryTitleForApi(title);
         const mediaType = type === 'series' ? 'tv' : 'movie';
         
         // Search for the title
@@ -326,6 +278,7 @@ async function fetchFromTMDB(title, year, type = 'movie') {
         
         if (!searchResponse.ok) {
             console.error(`[TMDB] Search HTTP error: ${searchResponse.status}`);
+            noteReason(diag, 'http_error');
             return null;
         }
         
@@ -333,14 +286,20 @@ async function fetchFromTMDB(title, year, type = 'movie') {
         
         if (!searchData.results || searchData.results.length === 0) {
             console.log('[TMDB] No results found');
+            noteReason(diag, 'not_found');
             return null;
         }
         
-        // Get the first (most popular) result
-        const firstResult = searchData.results[0];
-        const tmdbId = firstResult.id;
-        
-        console.log(`[TMDB] Found: ${firstResult.title || firstResult.name} (ID: ${tmdbId})`);
+        // NEVER take results[0] blindly — strict title+year match only.
+        const picked = pickBestTmdbMatch(cleanTitle, year || null, searchData.results);
+        if (!picked) {
+            console.log(`[TMDB] No confident match for: ${cleanTitle} (${year || 'no year'})`);
+            noteReason(diag, 'no_match');
+            return null;
+        }
+        const tmdbId = picked.tmdb_id;
+
+        console.log(`[TMDB] Found: ${picked.title} (${picked.year || 'no year'}, ID: ${tmdbId}, ${picked.reason})`);
         
         // Fetch detailed info including external IDs
         let detailUrl = `https://api.themoviedb.org/3/${mediaType}/${tmdbId}?append_to_response=external_ids`;
@@ -356,6 +315,7 @@ async function fetchFromTMDB(title, year, type = 'movie') {
         
         if (!detailResponse.ok) {
             console.error(`[TMDB] Detail HTTP error: ${detailResponse.status}`);
+            noteReason(diag, 'http_error');
             return null;
         }
         
@@ -363,9 +323,17 @@ async function fetchFromTMDB(title, year, type = 'movie') {
         
         // TMDB uses vote_average (0-10), we convert to match IMDB format
         const rating = detailData.vote_average ? detailData.vote_average.toFixed(1) : null;
-        
+
         if (!rating || rating === '0.0') {
             console.log('[TMDB] No rating available');
+            noteReason(diag, 'no_rating');
+            return null;
+        }
+
+        const voteCount = Number(detailData.vote_count) || 0;
+        if (voteCount < TMDB_MIN_VOTES_FOR_RATING) {
+            console.log(`[TMDB] Too few votes (${voteCount}) for: ${picked.title} — refusing ${rating}`);
+            noteReason(diag, 'low_votes');
             return null;
         }
         
@@ -384,8 +352,19 @@ async function fetchFromTMDB(title, year, type = 'movie') {
         
     } catch (err) {
         console.error('[TMDB] Fetch error:', err.message);
+        noteReason(diag, 'fetch_error');
         return null;
     }
+}
+
+/**
+ * A cached N/A is trustworthy only if it was produced by the same cleaned
+ * title we would query now. Legacy rows (no query_title) and rows poisoned by
+ * a bad file-list title (e.g. "English /") must not block a retry.
+ */
+function cachedNaMatchesTitle(cached, queryTitle) {
+    if (!cached || !cached.queryTitle || !queryTitle) return false;
+    return String(cached.queryTitle).trim().toLowerCase() === String(queryTitle).trim().toLowerCase();
 }
 
 /**
@@ -403,14 +382,15 @@ async function getRating(vodId, title, year = null, type = 'movie') {
         console.error('[RATING] Missing vodId or title');
         return null;
     }
-    
-    // #region agent log
-    fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H4',location:'services/rating-service.js:getRating:start',message:'getRating start',data:{vodId,title,year,type},timestamp:Date.now()})
-    }).catch(()=>{});
-    // #endregion
+
+    if (!hasRatingApiKeys()) {
+        // Still serve a real cached hit if one exists from a prior keyed run.
+        const cachedOnly = ratingCache.get(vodId);
+        if (cachedOnly && cachedOnly.rating && cachedOnly.rating !== 'N/A') {
+            return cachedOnly;
+        }
+        return null;
+    }
 
     console.log(`[RATING] Getting rating for: ${title} (VOD ID: ${vodId})`);
 
@@ -419,51 +399,59 @@ async function getRating(vodId, title, year = null, type = 'movie') {
         console.warn(`[RATING] Skipping garbage title (not cached): ${title}`);
         return null;
     }
+
+    // The exact title string OMDb/TMDB are queried with (tags + year stripped).
+    // Stored on every cache row so a later request can tell whether a cached
+    // N/A was produced for this same title or for a poisoned file-list one.
+    const queryTitle = queryTitleForApi(title);
     
-    // Step 1: Check cache. Stale N/A from file-list titles (e.g. "English /")
-    // must not block a retry when we now have a real cleaned title.
+    // Step 1: Check cache. Real ratings are always honored. A cached N/A is
+    // honored only when it was produced by this same query title — a stale
+    // N/A from a bad file-list title (e.g. "English /") or a legacy row with
+    // no query_title must not block a retry with the real title.
     const cached = ratingCache.get(vodId);
-    if (cached && !(cached.rating === 'N/A' && cleanedTitle)) {
-        console.log(`[RATING] Returning cached rating: ${cached.rating}`);
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H4',location:'services/rating-service.js:getRating:cache',message:'cache hit',data:{vodId,rating:cached.rating,provider:cached.provider},timestamp:Date.now()})
-        }).catch(()=>{});
-        // #endregion
-        return cached;
+    if (cached) {
+        if (cached.rating !== 'N/A') {
+            console.log(`[RATING] Returning cached rating: ${cached.rating}`);
+            return cached;
+        }
+        if (cachedNaMatchesTitle(cached, queryTitle)) {
+            console.log(`[RATING] Returning cached N/A for: ${queryTitle}${cached.reason ? ` (${cached.reason})` : ''}`);
+            return cached;
+        }
+        console.log(`[RATING] Cached N/A was for "${cached.queryTitle || 'unknown'}", not "${queryTitle}" — refetching`);
     }
     
     // Step 2: Try OMDb
-    let ratingData = await fetchFromOMDb(title, year, type);
+    const diag = { reason: null };
+    let ratingData = await fetchFromOMDb(title, year, type, diag);
     
     // Step 3: Fallback to TMDB if OMDb failed
     if (!ratingData) {
         console.log('[RATING] OMDb failed, trying TMDB...');
-        ratingData = await fetchFromTMDB(title, year, type);
+        ratingData = await fetchFromTMDB(title, year, type, diag);
     }
     
-    // Step 4: Cache the result (even if null, to avoid repeated API calls)
+    // Step 4: Cache the result (even if null, to avoid repeated API calls).
+    // Do not cache N/A when no OMDb/TMDB keys are configured — that would
+    // poison ratings.db and block enrichment after keys are added.
     if (ratingData) {
-        ratingCache.set(vodId, ratingData);
+        ratingCache.set(vodId, { ...ratingData, queryTitle });
         console.log(`[RATING] Success: ${ratingData.rating} from ${ratingData.provider}`);
     } else if (isGarbageRatingTitle(title) || isGarbageRatingTitle(cleanedTitle)) {
         console.log('[RATING] No rating found for garbage title; not caching N/A');
+    } else if (!hasRatingApiKeys()) {
+        console.warn('[RATING] No OMDb/TMDB keys configured; not caching N/A');
     } else {
+        const reason = diag.reason || 'not_found';
         ratingCache.set(vodId, {
             rating: 'N/A',
             provider: 'none',
-            imdbId: null
+            imdbId: null,
+            queryTitle,
+            reason
         });
-        console.log('[RATING] No rating found, cached as N/A');
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/b43476cc-2f02-4258-8f76-be09fa84d6d1',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H4',location:'services/rating-service.js:getRating:nar',message:'cached N/A',data:{vodId,title,year},timestamp:Date.now()})
-        }).catch(()=>{});
-        // #endregion
+        console.log(`[RATING] No rating found, cached as N/A (${reason}, ${ratingCache.NA_CACHE_DURATION_DAYS} days)`);
     }
     
     return ratingData;
@@ -471,10 +459,13 @@ async function getRating(vodId, title, year = null, type = 'movie') {
 
 module.exports = {
     getRating,
+    hasRatingApiKeys,
     normalizeTitle,
     fetchFromOMDb,
     fetchFromTMDB,
     cleanTitleForApi,
-    isGarbageRatingTitle
+    isGarbageRatingTitle,
+    queryTitleForApi,
+    TMDB_MIN_VOTES_FOR_RATING
 };
 

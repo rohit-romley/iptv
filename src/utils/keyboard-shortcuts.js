@@ -64,6 +64,8 @@ export function resolveKeyboardShortcut(event, ui = {}) {
   const typing = isTypingTarget(event && event.target);
 
   if (key === 'Escape') {
+    if (ui.isFullscreen) return { type: 'exit-fullscreen', preventDefault: true };
+    if (ui.suppressPlayerClose) return none();
     if (ui.playerOpen) return { type: 'close-player', preventDefault: true };
     if (ui.detailOpen) return { type: 'close-detail', preventDefault: true };
     if (ui.searchOpen) return { type: 'close-search', preventDefault: true };
@@ -72,6 +74,15 @@ export function resolveKeyboardShortcut(event, ui = {}) {
   }
 
   if (typing) return none();
+
+  const modified = Boolean(event && (event.metaKey || event.ctrlKey || event.altKey));
+  if ((key === 'f' || key === 'F') && ui.playerOpen && !modified) {
+    return { type: 'toggle-fullscreen', preventDefault: true };
+  }
+
+  if ((key === 'm' || key === 'M') && ui.playerOpen && !modified) {
+    return { type: 'toggle-mute', preventDefault: true };
+  }
 
   if (key === ' ' || key === 'Spacebar') {
     if (ui.playerOpen) return { type: 'toggle-play', preventDefault: true };

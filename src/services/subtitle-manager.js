@@ -543,7 +543,8 @@ class SubtitleManager {
   }
 
   /**
-   * Update quota display (both modal and button badge)
+   * Update quota display. The count lives in the subtitle modal only — the
+   * overlay CC button stays a plain "CC" (G4).
    */
   updateQuotaDisplay(quota) {
     if (!quota || !quota.limit) return;
@@ -552,19 +553,12 @@ class SubtitleManager {
     const isLow = percentage > 80;
     const remaining = quota.limit - quota.used;
 
-    // Update modal quota display
     if (this.elements.subtitleQuota) {
       this.elements.subtitleQuota.innerHTML = `
         <span class="${isLow ? 'quota-low' : ''}">
           ${remaining}/${quota.limit} downloads remaining today
         </span>
       `;
-    }
-
-    // Update button badge
-    if (this.elements.subtitleQuotaBadge) {
-      this.elements.subtitleQuotaBadge.textContent = `${remaining}`;
-      this.elements.subtitleQuotaBadge.className = `quota-badge ${isLow ? 'quota-low' : ''}`;
     }
 
     logger.debug('Quota updated', { ...quota, remaining, percentage }, 'SUBTITLE');

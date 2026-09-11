@@ -80,6 +80,7 @@ class ChannelState {
       
       const newChannels = data.channels || [];
       const categories = data.categories || [];
+      const previousPage = Number(this.pagination.page) || 1;
 
       // Update pagination
       if (data.pagination) {
@@ -97,8 +98,20 @@ class ChannelState {
       // Get current channels from store
       const currentChannels = store.getState().channels || [];
 
-      // Append or replace channels
-      const updatedChannels = page === 1 ? newChannels : [...currentChannels, ...newChannels];
+      // G8: append pages; a page-1 background refresh must not throw away
+      // pages the user already auto-loaded — swap the first page in place.
+      let updatedChannels;
+      if (page !== 1) {
+        updatedChannels = [...currentChannels, ...newChannels];
+      } else if (previousPage > 1 && currentChannels.length > this.pagination.limit) {
+        updatedChannels = [...newChannels, ...currentChannels.slice(this.pagination.limit)];
+        this.pagination.page = previousPage;
+        this.pagination.hasMore = this.pagination.totalPages
+          ? previousPage < this.pagination.totalPages
+          : this.pagination.hasMore;
+      } else {
+        updatedChannels = newChannels;
+      }
 
       // Update store
       store.setState({

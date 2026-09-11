@@ -1,26 +1,82 @@
 /* Responsive Design - Media Queries */
 
 @media (max-width: 768px) {
+    /* Fixed nav becomes two rows: 60px brand/search row + 44px scrollable tab row. */
+    :root {
+        --mobile-nav-top-row: 60px;
+        --mobile-nav-tabs-row: 44px;
+        --mobile-nav-height: 104px;
+        --mobile-hero-media-height: min(56.25vw, 60vh);
+    }
+
     .top-nav {
         padding: 0 4%;
-        height: 60px;
+        height: var(--mobile-nav-height);
+        flex-wrap: wrap;
+        align-content: flex-start;
+    }
+
+    .top-nav-left,
+    .top-nav-right {
+        height: var(--mobile-nav-top-row);
+    }
+
+    .top-nav-left {
+        gap: 1rem;
+    }
+
+    .top-nav-right {
+        gap: 0.75rem;
     }
 
     .top-nav-logo {
         font-size: 1.25rem;
     }
-    
+
+    /* Home / Movies / Series / My List: second row, horizontally scrollable, scrollbar hidden. */
     .top-nav-center {
+        display: flex;
+        order: 3;
+        flex: 0 0 100%;
+        width: 100%;
+        height: var(--mobile-nav-tabs-row);
+        margin-left: 0;
+        gap: 0;
+        align-items: stretch;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+
+    .top-nav-center::-webkit-scrollbar {
         display: none;
     }
 
+    .top-nav-tab {
+        flex: 0 0 auto;
+        min-height: 44px;
+        padding: 0 0.9rem;
+        font-size: 0.9rem;
+        white-space: nowrap;
+    }
+
+    .top-nav-tab:first-child {
+        padding-left: 0;
+    }
+
+    .top-nav-tab.active::after {
+        bottom: 0;
+    }
+
     .main {
-        padding-top: 60px;
+        padding-top: var(--mobile-nav-height);
     }
 
     .sidebar {
-        top: 60px;
-        height: calc(100vh - 60px);
+        top: var(--mobile-nav-height);
+        height: calc(100vh - var(--mobile-nav-height));
         width: 100%;
         left: -100%;
     }
@@ -29,9 +85,30 @@
         left: 0;
     }
 
+    /* Hero: banner sized by its content. The backdrop/trailer is a 16:9 crop
+       (capped at 60vh) fading into black; the text + Play / More Info sit
+       below the fade, never under the first row. */
     .hero-banner {
-        min-height: 56.25vw;
-        max-height: 60vh;
+        min-height: 0;
+        max-height: none;
+        height: auto;
+    }
+
+    .hero-backdrop,
+    .hero-video {
+        inset: 0 0 auto 0;
+        height: var(--mobile-hero-media-height);
+        -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+        mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+    }
+
+    .hero-banner::after {
+        background: linear-gradient(to bottom,
+                transparent 0%,
+                rgba(0, 0, 0, 0.35) 60%,
+                rgba(0, 0, 0, 0.75) 100%);
+        bottom: auto;
+        height: var(--mobile-hero-media-height);
     }
 
     .hero-title {
@@ -47,11 +124,14 @@
     }
 
     .hero-content {
-        padding: 0 4% 12% 4%;
+        min-height: 0;
+        height: auto;
+        padding: calc(var(--mobile-hero-media-height) - 3.5rem) 4% 1.25rem 4%;
     }
     
     .hero-actions {
         flex-direction: row;
+        flex-wrap: wrap;
         gap: 0.5rem;
     }
     
@@ -59,12 +139,14 @@
     .hero-info-btn {
         padding: 0.625rem 1.25rem;
         font-size: 0.875rem;
+        min-width: 0;
     }
     
     .hero-volume-btn {
         width: 36px;
         height: 36px;
-        bottom: 12%;
+        top: 0.75rem;
+        bottom: auto;
         right: 4%;
     }
 
@@ -76,14 +158,20 @@
         transform: scale(1.1);
     }
 
+    /* No pull-up over the hero on phones: rows start right after the hero. */
     .content-rows {
         padding: 0 4% 4% 4%;
-        margin-top: -8%;
+        margin-top: 0;
     }
 
     .content-rows.hero-hidden {
         margin-top: 0;
-        padding-top: calc(60px + 1rem);
+        padding-top: calc(var(--mobile-nav-height) + 1rem);
+    }
+
+    .content-rows.hero-hidden .content-row-title,
+    .content-rows.hero-hidden .section-header {
+        scroll-margin-top: var(--mobile-nav-height);
     }
     
     .content-row {
@@ -123,6 +211,19 @@
         width: 200px;
         bottom: 10px;
         right: 10px;
+    }
+
+    /* Resume card: full-width bottom bar on phones. */
+    .mini-player.is-resume-card {
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        width: auto;
+        max-width: none;
+    }
+
+    .mini-player.is-resume-card:hover {
+        transform: none;
     }
     
     .episode-modal {

@@ -3,10 +3,13 @@
   "version": "1.0.0",
   "description": "IPTV Web Player with Netflix-style UI",
   "author": "IPTV",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "vite",
-    "dev:local": "npx concurrently -n BACKEND,FRONTEND -c cyan,magenta \"node server.js\" \"vite\"",
-    "dev:network": "npx concurrently -n BACKEND,FRONTEND -c cyan,magenta \"node server.js\" \"vite --host\"",
+    "dev:local": "node scripts/dev-local.cjs",
+    "dev:network": "node scripts/dev-local.cjs --host",
     "serve:network": "npm run build && cross-env NODE_ENV=production node server.js",
     "build": "vite build",
     "preview": "vite preview",

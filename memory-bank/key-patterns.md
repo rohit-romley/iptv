@@ -108,6 +108,13 @@ app.post('/api/subtitles/download', express.json(), async (req, res) => {
 });
 ```
 
+### Catalog title ↔ TMDB matching
+Do not take TMDB `results[0]`. Use `services/title-matcher.js`:
+- Clean with `cleanTitleForApi`, require year for confident matches
+- Exact year preferred; ±1 only with prefix/containment
+- No year → near-exact cleaned title only
+- Store `tmdb_id` / `imdb_id` on `vod_items` via `catalog-cache.setMatchIds`
+
 ### Error with Custom Code
 ```javascript
 const err = new Error('Adult verification required.');
@@ -126,15 +133,41 @@ manifest = manifest.replace(/^(?!#)(?!http)(.+)$/gm, (match) => {
 });
 ```
 
-## Agent Logging (Telemetry)
-The codebase contains `fetch` calls to `http://127.0.0.1:7243/ingest/...` for agent logging/telemetry. These are non-blocking (`.catch(() => {})`) and don't affect normal operation.
+## Agent Logging (Telemetry) — removed
+The dead `fetch('http://127.0.0.1:7243/ingest/...')` telemetry calls (server.js, rating-service.js, rating-cache.js) were removed in the Sep 2026 QA wave; they produced ECONNREFUSED noise on every rating lookup. Do not reintroduce. `tests/unit/rating-na-cache.test.cjs` guards against it.
+
+## QA wave 2 (Sep 2026) — lessons
+- **403 loop root cause**: the portal issues one stream token per account. `tokenRefreshAttempts = 0` on `MANIFEST_PARSED` meant the cap never tripped (manifest always parses; segments 403). Success must be measured by a *fragment* loading. Never reset a retry budget on an intermediate success signal.
+- **Server-side caches beat client-side throttles**: every VOD play was 3 serial portal calls (~2.5 s) and every category row a fresh portal fetch. `vod-link-cache` / `vod-list-cache` + reuse of `channelsCache` in `getStreamToken` cut play start to 0.75 s / 48 ms and list re-fetch to 2 ms.
+- **Unconditional `sleep(500)` before every portal call** serialises nothing (concurrent callers all sleep then fire together) and still adds latency; `portal-scheduler.js` enforces spacing between *starts* across callers.
+- **Frontend row loading**: fetching every category sequentially before one paint (Series tab: 59 fetches, ~80 s) is replaced by 6 eager + lazy `IntersectionObserver` rows and a per-row reconciler (`src/utils/home-rows.js`) with per-container Swiper init/update (`swiper-registry.js`) — never `destroyAll()` on a row flush.
+- **Portal `year` is bogus for recent titles** (= added year, e.g. 2026); prefer `ratings.db`/TMDB year for hero meta and subtitle queries.
+- **`formatCategoryRowTitle`** now emits `Latest Movies 4K UHD · Hindi` (Title Case only for ALL-CAPS portal names; mixed-case rec-row titles such as `Because you watched …`/`iZombie` pass through). Dropping the language previously produced duplicate row titles.
+- **Adult filter** `ADULT_RE = /\b(?:adults?|xxx\b|porn(?:o|ography)?|erotic\w*|18\+)(?!\w)/i` lives verbatim in both `src/utils/catalog-filters.js` and `services/catalog-lang.js` (tests pin the mirror).
+- **Desktop browsers are not TV receivers**: `/api/tv-debug/log` heartbeat POSTs are gated on `CONFIG.FEATURES.ENABLE_TV_DEBUG_LOG` (`?tvdebug=1` or TV user-agent), not on "not `/remote`".
+- **Legacy `iptv_watch_history` names** may carry ` - ENGLISH | CATEGORY`; `stripLegacyCategorySuffix` cleans on read (records are not rewritten).
+- **Mobile**: `.top-nav-center` must not be `display:none`; tabs are a second 44 px row (`--mobile-nav-height: 104px`). Swiper breakpoints must keep `slidesPerView: 'auto'` because `.content-card` has fixed widths (120/150 px) — numeric `slidesPerView` produces 60 px gaps.
 
 ## Player UX (feat/netflix-player-ux, merged locally on main)
-Frontend-only. Resume / Continue Watching / My List reuse existing `storage.js` localStorage keys (`iptv_watch_history`, `iptv_my_list`, `iptv_playback_positions`). Continue Watching treats a title as in-progress after 5s and finished at 90% duration. Keyboard shortcuts skip seek/play-pause while typing in search.
+Frontend-only. Resume / Continue Watching / My List reuse `storage.js` localStorage keys (`iptv_watch_history`, `iptv_my_list`, `iptv_playback_positions`, plus `iptv_playback_catalog` / `iptv_episode_progress` / `iptv_watched_overrides`). Continue Watching treats a title as in-progress after 5s and finished at 90% duration — that row is **not** the watched/taste bucket. Keyboard shortcuts skip seek/play-pause while typing in search.
+
+**Fullscreen (2026-09-09):** Transport `#video-fullscreen` (and `F`, video double-click, TV remote `fullscreen-toggle`) calls `toggleVideoFullscreen` → Fullscreen API on `#video-overlay` so title / CC / transport stay visible. CSS `:fullscreen` / `.remote-fullscreen-fallback` stretches `.video-overlay-player` to the display (`object-fit: contain`). Escape exits fullscreen first and does not close the player; a short `ignoreEscapeCloseUntil` window covers browsers that leave fullscreen before the keydown reaches us. Closing the overlay also exits fullscreen. iOS fallback is `video.webkitEnterFullscreen`.
+
+## Watched vs Continue Watching (2026-09-09)
+
+Do not add to `iptv_watch_history` or upsert rec `watch_events` on play/click.
+
+- **Movie watched / For You taste:** `position / duration >= 0.3` (or finished at 90%).
+- **Series watched / taste:** at least **two** episodes that each meet that same 30%/finished rule.
+- **Continue Watching:** still after ~5s of playback (existing rule). A few seconds can show here without entering taste.
+- Poster tiles (Home, grids, search, My List, recs) show a check badge that toggles mark watched / unwatched. Unwatch removes history + `POST /api/vod/watch-events/remove` (also clears `rec_cache`).
+- Helpers: `services/watch-status.js` (CJS) and `src/utils/watch-status.js`. On startup, `pruneWatchHistoryToThresholds` drops click-only leftovers (e.g. accidental "Kill").
 
 **Local git (2026-08-20):** `main` fast-forwarded to `4bcf620` (one commit ahead of `origin/main`). Not pushed. The other remote branch `cursor/demo-catalog-netflix-80ab` was not merged.
 
 **Local run (2026-08-20):** `npm run dev:local` is up — use http://localhost:5173 for the player UI.
+
+**dev:local exit 0 (2026-09-09):** `startServer(PORT)` swallowed `EADDRINUSE` when called without a callback. The process had no listener, `process.on('exit')` closed rating/subtitle DBs, and it exited 0. Concurrently still started Vite (often `:5174`) proxying at a dead or hung `:3001`. Home stayed on Loading because it awaits `/api/vod/recommendations` after categories. A live `server.js` on `:3001` can still be unhealthy: TMDB∩catalog used to re-run `cleanTitleForApi` regexes for every TMDB row × ~8000 catalog rows and blocked `/health`. Fix: probe `/health`, reuse or next port, kill hung repo `server.js` / stale Vite, index catalog once for matching.
 
 ## Next episode (overlay Next)
 
@@ -150,7 +183,40 @@ Fixed: stale-while-revalidate now reaches the network. `resolveVodListCachePlan`
 
 ## Most Watched (2026-08-20)
 
-Portal `vod/get_ordered_list` accepts `sortby=top`. On category `*` that is a real play ranking (`top` / `count` / `last_played`). English Latest Movies often has all zeros, so Home uses All + `top`, not one English category. `getVodList` must not re-sort `top` by `added`. Route is `GET /api/vod/most-watched` (before `:categoryId`). Home order: Continue Watching, My List, Most Watched, catalog rows. Adult titles are dropped via `censored` / adult category id. `watched` / `views` are not real sort keys (portal falls back to oldest-first).
+Portal `vod/get_ordered_list` accepts `sortby=top`. On category `*` that is a real play ranking (`top` / `count` / `last_played`). English Latest Movies often has all zeros, so Home uses All + `top`, not one English category. `getVodList` must not re-sort `top` by `added`. Route is `GET /api/vod/most-watched` (before `:categoryId`). Home order: Continue Watching, My List, For You / Because / Trending (when `ENABLE_RECOMMENDATIONS`), Most Watched, catalog rows. Adult titles are dropped via `censored` / adult category id. `watched` / `views` are not real sort keys (portal falls back to oldest-first).
+
+## Personalized recommendations (2026-09-09)
+
+Playable-only rows from `POST /api/vod/recommendations`: taste overlap + TMDB trending/discover en/hi ∩ `vod_items` + portal most-watched signal. Star ratings via `ratings-enrich` → existing `getRating` (watched + row tiles only). Optional free OpenRouter rerank ≤20 (`services/openrouter/rerank.js`); cache in `rec_cache`. Feature flag `ENABLE_RECOMMENDATIONS` next to `ENABLE_MOST_WATCHED`.
+
+**CAM (2026-09-09):** `isCamCategory` matches `\bcam\b` on the **category title** (`ENGLISH | CAM`, `HINDI | LATEST CAM MOVIES`). `isCamVodItem` is true when the category is CAM **or** the item display title has a Cam quality tag: `(Cam)`, `[Cam]`, ` Cam)`, ` | Cam`, standalone `\bcam\b` on `name` / `title` / `raw_name`. Do not match `camera` / `cameo` / `cambridge`. CAM is excluded from Home `filterCategoriesForTab` (same as adult), catalog sync / TMDB match / rec candidate pools / Because you watched / Trending / OpenRouter / ratings enrich / Most Watched / Home rec rows, `/api/vod/:id/rating` (returns N/A, no OMDb/TMDB), lazy Home rating badges, and series-detect / VOD M3U paging. After changing CAM rules, delete `rec_cache` in `db/catalog.db` so stale For You rows do not keep serving Cam titles.
+
+**Follow-up QA (2026-09-09):**
+- `TMDB_API_KEY` / `TMDB_READ_TOKEN` live in local `.env` (prefer `TMDB_READ_TOKEN`). Rec cache keys include `|tmdb=1` when configured so enabling TMDB after a cold run does not keep serving pre-TMDB rows. Home tiles prefer server-provided `item.rating` from recommendations before lazy `/rating` fetch.
+- Browse ratings (2026-09-09): Movies / Series / See all / Search / My List / Continue Watching / Most Watched paint cached stars via `POST /api/vod/ratings/lookup` plus `attachRatingsToTiles` on list/search/most-watched. IntersectionObserver watches the **card** (hidden badges have no box). CAM / season / episode tiles never fetch. Uncached non-CAM titles may lazy-hit `/rating` as they scroll into view.
+- Catalog sync previously followed portal EN-then-HI order, so For You · Hindi stayed empty for a long mid-sync window. `filterEnHiCategories` now interleaves en/hi.
+- Do not cache rating `N/A` when OMDb/TMDB keys are missing; `hasCachedRating` ignores `N/A`; enrich skips network when keys unavailable (avoids spam).
+- Local: Electron often owns `:3000` — use `PORT=3001` + `VITE_API_TARGET=http://localhost:3001`.
+
+## VOD category sort (See all / grid)
+
+See-all and sidebar category grids have **Sort**: Latest (`added`) | Most watched (`top`) | Rating (`rating`) | Name (`name`). Changing sort reloads page 1 with `GET /api/vod/:id?sortby=` and busts that category+sort list cache (`vodListCacheKey` = `${id}:${sort}`). Last choice is stored in `iptv_vod_sortby` **only after a successful load**. `loadMoviesInCategory` must not flip `this.sortby` until the fetch/cache hit succeeds — otherwise a dead Vite/proxy (`ERR_CONNECTION_REFUSED` on `sortby=added`) leaves the grid on Most watched posters while Latest becomes a no-op. Failures retry once (`withOneRetry` + `isTransientVodSortError`), keep the current grid, restore the status line, and use `formatVodSortFailureMessage` instead of a generic alert. Home rows always fetch `added` and do not show the control. Skip sort on Continue Watching, My List, recs, and Most Watched.
+
+**Local proxy (2026-09-09):** Desktop Home is treated as a TV receiver and polls `/api/remote/events`. Against Electron (old `server.js`) that 404s forever. `nextRemotePollDecision` stops after 3 missing-endpoint failures. `sendTvDebugLog` sets `tvDebugUnavailable` after 404/405/501 and does not retry loudly.
+
+**Browser QA (2026-09-09):** On http://localhost:5173 with Express `:3001`, category **ENGLISH | LATEST MOVIES 4K UHD** See all: Most watched first card `Bird Names (English)` (`428657`); Latest first card `Why Did I Get Married Again? (English)` (`443355`). Both `GET /api/vod/5?page=1&sortby=top|added` returned 200; grid updated; no alert. The earlier `Failed to sort` + `ERR_CONNECTION_REFUSED` was Vite/Express down (proxy to Electron `:3000` or no listener), not a cache-key overwrite.
+
+## Poster hover actions (Play / My List / More info)
+
+Home/Movies rows and See-all/sidebar **grids** share `contentCardPreviewHtml` + `handleContentCardClick`. The `.content-card-preview` bar (Play / + My List / ℹ) is CSS-hidden until `.content-card:hover`. Grid used to omit that markup, so See-all tiles (e.g. ENGLISH | LATEST MOVIES 4K UHD) had no hover chrome — only title/meta plus watched/rating badges. Preview `z-index` (130 on hover) stays above `.watched-badge` / `.rating-badge`. Hero `pointer-events` and ratings lookup are unrelated and must stay.
+
+## VOD See all vs hero stacking (2026-09-09)
+
+`.hero-content` is a full-height (`min-height: 80vh`) box with `z-index: 10`. `.content-rows` is only `z-index: 5` and pulls up over the hero (`margin-top: -60px`). Without a stacking context on `.hero-banner`, the empty hero box paints above the first Movies/Home row titles and swallows **See all** clicks (`elementFromPoint` hits `.hero-content`). Isolate the hero (`z-index: 1` on `.hero-banner`, below `.content-rows`) and set `pointer-events: none` on `.hero-content` / `auto` on `.hero-actions`. This is not a Swiper `preventClicks` or watched-badge issue.
+
+## Home row trackpad / mouse-wheel (2026-09-09)
+
+Home VOD rows use a non-passive `wheel` listener (`applySwiperRowWheel`) instead of Swiper `FreeMode` + `Mousewheel`. `forceToAxis` is on: only a dominant two-finger **horizontal** swipe (`deltaX`, axis lock) pans the row. Vertical wheel/trackpad is not converted to horizontal — the page scrolls. At the start/end of a row the event is not consumed. Do not enable Swiper `FreeMode` — it treats a tap as a drag and swallows `.content-card` clicks. Clicks stay on `preventClicks: false` / `threshold: 10`.
 
 ## End-user QA (ego-browser, 2026-08-20)
 
@@ -165,3 +231,31 @@ Working: movie playback + transport + keyboard; More Info; My List add/remove on
 - Ratings: UI sends `?title=&year=`; never use file-list `English /`; skip stale N/A cache
 - CC shown on VOD/episode play; hero volume hidden when there is no trailer; live sidebar uses genre names; Swiper taps fire card clicks
 - Live status no longer says failed while video is playing; mini player appears after closing an in-progress VOD
+
+## OpenRouter free-model rerank (2026-09-09)
+
+`services/openrouter/` ports Eduable’s free-model allowlist (Inkling first, `models` payload capped to 3, retryable statuses, 30s timeout). Defaults: referer/title for this IPTV player — not eduable.dev.
+
+Hard token rules:
+- Never send `reasoning: { effort: "high" }`. Omit `reasoning`, or send `{ exclude: true }` only.
+- Rerank uses low temperature (`0.1`) and `max_tokens` ~256.
+- `rerankCandidates({ watchList, candidates })` sends ≤20 compact candidates; drops any returned id not in the candidate set; on missing key / model failure returns deterministic candidate order (or `null` if `passthroughOnFailure: false`).
+- Never commit `OPENROUTER_API_KEY`.
+
+## QA fix wave (parallel subagents + ego-browser retest, 2026-09-11)
+
+20 human-QA issues → 19 fixed (#17 adult/CAM sidebar kept as-is per owner). Unit suite 239/0. All fixes browser-retested live; final review verdict SHIP.
+
+**Player (A):** CC button needed `pointer-events` fix; fatal streams render `#video-error-message` pill (never silent black 0:00) via `showPlayerError`, with bounded fatal-HLS retries; transport unmutes on user gesture; `.content-card:hover` scales 1.15 with all row ancestors `overflow: visible` (no clipping). HLS recovery (`MANIFEST_LOADED`/`FRAG_LOADED`) clears the error banner — a shown error must reflect current fatal state.
+
+**Browse/playback (B):** confident movies direct-play without `/seasons` probe (one-shot seasons fallback on failure); slim rec/cached items hydrate from VOD cache before routing; CW rows backfill missing posters from cache and persist them; mini player only on close with >5s live progress (failed 0s playback never minis); episodes render E1-first; Home paints cached rows before recs/Most-Watched patch in; rating fetches dedupe in-flight per VOD id.
+
+**Backend (C):** token retry preserves VOD force-refresh (only channel-cmd lookup is resilient); logo proxy resolves bare filenames against `misc/logos/120/` with `original/` fallback. 1548/1625 portal channels have empty logo strings — 📺 placeholders there are a portal data gap, not a proxy bug.
+
+**Poll/cache/ratings (D):** remote poll 900ms→3000ms + stop-after-3; VOD movies cache capped 20 entries/1MiB (`pruneVodMoviesCache`, wired in `setCachedVodMovies`); TMDB strict title match + 5-vote gate (blind `results[0]` was the chronic-fallback cause); `OMDB_API_KEY` missing from `.env` disables the OMDb primary — set it to restore.
+
+**Modal lifecycle (verification-found):** Escape closes subtitle modal first (early return, player underneath untouched); `closeVideoOverlay` also closes the modal on every path (✕, Escape, remote stop) so it can never strand over the page.
+
+**Harness lessons:** ego-browser MCP can drop — the `ego-browser` CLI resumes spaces (`taskSpace(2)`); CDP session state (offline emulation) does NOT survive across CLI rounds, so fault-injection tests must run start-to-finish in one heredoc; `document.querySelector('video')` hits the hero video first — probe `#video-player-overlay` / `#mini-player-video` by id; player control bar auto-hides, wake it with mouse move before clicking CC.
+
+**Known follow-ups (not fixed):** Movies view fetches categories serially (~1.3s each — parallelize); sequential repaint rating refetch (badge result cache); old CW entries with posters in no bucket stay poster-less; `main.js showError` uses native `alert()` (replace with toast); 120px logos upscale blurry in tiles (consider 320px + nicer fallback).

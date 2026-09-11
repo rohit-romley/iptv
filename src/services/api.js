@@ -5,6 +5,7 @@
 
 import { CONFIG } from '../config.js';
 import { logger } from '../utils/logger.js';
+import { buildVodMoviesUrl } from '../utils/vod-sort-ui.js';
 
 class ApiService {
   constructor() {
@@ -143,17 +144,77 @@ class ApiService {
     }
   }
 
+  /**
+   * Drop taste watch_events and invalidate rec_cache.
+   * @param {Array<string|number>} ids
+   * @param {string[]} [names]
+   */
+  async removeWatchEvents(ids = [], names = []) {
+    logger.api.info('Removing watch events', {
+      idCount: Array.isArray(ids) ? ids.length : 0,
+      nameCount: Array.isArray(names) ? names.length : 0
+    });
+    const response = await this.request('/api/vod/watch-events/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ids: Array.isArray(ids) ? ids : [],
+        names: Array.isArray(names) ? names : []
+      })
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    return response.json();
+  }
+
+  /**
+   * Personalized Home rows (For You / Because you watched / Trending).
+   * @param {object[]} history - browser watch history
+   * @param {{ skipLlm?: boolean }} [options]
+   */
+  async fetchRecommendations(history = [], options = {}) {
+    logger.api.info('Fetching VOD recommendations', {
+      historyCount: Array.isArray(history) ? history.length : 0
+    });
+    const timer = logger.startTimer('fetchRecommendations');
+
+    try {
+      const response = await this.request('/api/vod/recommendations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          history: Array.isArray(history) ? history : [],
+          skipLlm: options.skipLlm === true
+        })
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      const data = await response.json();
+      timer.end({ groupCount: Array.isArray(data.groups) ? data.groups.length : 0 });
+      return data;
+    } catch (error) {
+      timer.end({ error: true });
+      logger.api.error('Failed to fetch VOD recommendations', {
+        error: {
+          message: error.message,
+          stack: error.stack
+        }
+      });
+      throw error;
+    }
+  }
+
   async fetchVodMovies(categoryId, page = 1, search = '', options = {}) {
     logger.api.info('Fetching VOD movies', { categoryId, page, search, sortby: options.sortby });
     const timer = logger.startTimer(`fetchVodMovies(cat=${categoryId}, page=${page})`);
     
     try {
-      let url = `/api/vod/${encodeURIComponent(categoryId)}?page=${page}`;
-      if (search) {
-        url += `&search=${encodeURIComponent(search)}`;
-      }
-      if (options.sortby) {
-        url += `&sortby=${encodeURIComponent(options.sortby)}`;
+      let url = buildVodMoviesUrl(categoryId, page, search, options.sortby);
+      // B1: opt-in series flags (expensive portal probes — callers must ask).
+      if (options.detectSeries === true) {
+        url += '&detect_series=true';
       }
       
       const response = await this.request(url);

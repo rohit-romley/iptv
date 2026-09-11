@@ -15,6 +15,7 @@ VOD movie or episode stream proxy.
 - **Episode**: `GET /vod/123?season_id=456&episode_id=789`
 - Optional: `?pin=0000` for adult content (player always sends this; server also defaults to `0000`)
 - Uses file-list workaround (not `vod/create_link`)
+- Tokenised URL served from `services/vod-link-cache.js` (200 s TTL, keyed by id+pin, in-flight dedupe). `?_refresh=<ts>` bypasses the URL cache and mints a fresh token (used by the player after a 403)
 - Proxies HLS manifest with relative URL rewriting
 
 ## Playlist Endpoints
@@ -47,9 +48,44 @@ VOD category list.
 Portal-wide most watched VOD (Stalker `sortby=top` on category `*`).
 - Query: `?page=1`
 - Returns: `{ movies, total_items, max_page_items, page_count, current_page }`
+- Movies include cached `rating` / `ratingProvider` from `ratings.db` when a real score is stored
 - Registered before `/api/vod/:categoryId` so `most-watched` is not treated as a category id
 - Items include portal play fields (`count`, `top`, `last_played`) when the portal sends them
-- Home filters adult titles client-side (`censored` / adult category id)
+- Home filters adult and CAM titles client-side (`censored` / adult or CAM category id / `category_name` / Cam quality tags on the item title)
+
+### `POST /api/vod/catalog/sync`
+Incremental EN/HI catalog log sync into `db/catalog.db`.
+- Body/query: `full=true` / `?full=1` forces full reconcile (page every EN/HI category to the end)
+- Without `full`: cold categories page to end; otherwise stop at first all-known-id page
+- Weekly full reconcile also triggers when `last_full_sync_at` is older than 7 days (background scheduler)
+- Language: category title starts with `ENGLISH` or `HINDI`; adult and CAM (`\bcam\b` on category title) excluded from sync. Item titles with a Cam quality tag are still dropped from recs / ratings / Most Watched via `isCamVodItem`.
+- Returns: `{ ok, categories, upserted, pagesFetched, results, stats, catalogSyncVersion }`
+- `409` if a sync is already running
+- Registered before `/api/vod/:categoryId`
+
+### `GET /api/vod/catalog/stats`
+Catalog log stats + sync status.
+- Returns: `{ stats, sync, catalogSyncVersion }`
+- `stats`: total items, by language/kind, matched TMDB count, per-category `sync_state`
+
+### `POST /api/vod/watch-events/remove`
+Remove taste events (unwatch / accidental title) and clear `rec_cache`.
+- Body: `{ ids?: string[], names?: string[] }`
+- Returns: `{ ok, removed }`
+- Registered before `/api/vod/:categoryId`
+
+### `POST /api/vod/recommendations`
+Playable personalized Home rows from browser watch history.
+- Body: `{ history: [{ id, name, type, year, category_name?, timestamp? }], skipLlm?: boolean }`
+- Syncs `watch_events` to the submitted taste history (deletes ids no longer present; keep ~200). Click-only plays must not be sent. `watched: false` / failing 30% or two-episode payloads are dropped.
+- CAM category titles and Cam quality tags on `name` / `title` / `raw_name` are never included in For You / Because / Trending / OpenRouter candidates
+- Ratings via existing OMDb/TMDB pipeline for watched + row tiles only (never CAM category or Cam-tagged titles); LLM may read cached stars but never invents them
+- Optional free OpenRouter rerank of ≤20 candidates (one call per cache miss); falls back to deterministic order
+- Cache: `rec_cache` keyed by `(historySignature, catalogSyncVersion)`; version appends `|tmdb=1` when TMDB is configured. Cache hits re-attach ratings.db stars.
+- Returns: `{ groups: [{ id, title, items }], fromCache, historySignature, catalogSyncVersion, usedLlm }`
+- Items are catalog-playable only (`id`, `name`, optional `rating`); never unknown portal IDs
+- Registered before `/api/vod/:categoryId`
+- `409` not used; empty history still returns trending/most-watched ∩ catalog when available
 
 ### `GET /api/vod/:categoryId`
 VOD items with pagination and optional series detection.
@@ -57,7 +93,9 @@ VOD items with pagination and optional series detection.
 - `sortby` defaults to `added`. Unknown keys are ignored (fall back to `added`) so the portal does not silently return oldest-first
 - `added` lists are re-sorted newest-first; `top` / `rating` / `name` keep portal order
 - Returns: `{ movies, total_items, max_page_items, page_count, current_page }`
-- `detect_series=true` adds `is_series` boolean to each movie (expensive!)
+- Response header `X-Cache: HIT|MISS` — pages are cached 5 min in `services/vod-list-cache.js` keyed `${categoryId}:${page}:${sortby}:${search}`
+- Movies include cached `rating` / `ratingProvider` from `ratings.db` when a real score is stored
+- `detect_series=true` adds `is_series` boolean to each movie (expensive!). Skipped entirely for CAM categories; CAM items get `is_series: false` without a file-list probe.
 
 ### `GET /api/vod/:seriesId/seasons`
 Get seasons for a series.
@@ -69,12 +107,21 @@ Get episodes for a season.
 - Handles pagination to fetch ALL episodes across all pages
 - Returns: `{ episodes }` (array of `{ id, season_id, number, name, episode_id, is_episode, series }`)
 
+### `POST /api/vod/ratings/lookup`
+Cache-only star ratings for a painted VOD list.
+- Body: `{ ids: string[] }` (capped at 250, deduped)
+- Reads `db/ratings.db` only — never calls OMDb/TMDB
+- Skips CAM catalog items, seasons, and episodes
+- Returns `{ ratings: { [id]: { rating, provider } }, hits }`
+- Registered before `/api/vod/:categoryId`
+
 ### `GET /api/vod/:id/rating`
 IMDB rating for VOD content.
-- Query: `?title=` and `?year=` (preferred). Frontend should send the catalog title/year.
+- Query: `?title=` and `?year=` (preferred), optional `?category=` for CAM skip. Frontend should send the catalog title/year.
+- CAM category items or Cam-tagged titles (`(Cam)` / `[Cam]` / standalone `\bcam\b`, not `camera`/`cameo`) return `{ rating: 'N/A' }` with no OMDb/TMDB call.
 - Portal catalog metadata is fallback only. Never uses `movie_id` file-list names (audio tracks like `English /`).
 - Titles are cleaned (`(English)`, `(4K)`, `(UHD)`, `(HD)`, `(Cam)`, language suffixes) before OMDb/TMDB.
-- Cached `N/A` is treated as a miss when a cleaned title is provided so poisoned cache can recover.
+- Cached `N/A` is honoured when the row's `query_title` matches the current cleaned title (3-day TTL); it is refetched only on title mismatch or legacy `NULL` `query_title`, so poisoned cache recovers once instead of on every request.
 - Garbage titles (`English /`, language-only) are not cached as `N/A`.
 - Returns: `{ rating, provider, imdbId?, votes?, genre?, plot?, poster? }`
 - Returns `{ rating: 'N/A' }` if not found
@@ -89,7 +136,8 @@ CORS-safe image proxy.
 Global search across VOD and live TV.
 - Query: `?q=query&type=all|vod|live&limit=50`
 - Returns: `{ vod: [...], live: [...], total, query }`
-- VOD search uses server-side `search` parameter on `get_ordered_list`
+- VOD hits include cached `rating` / `ratingProvider` from `ratings.db` when a real score is stored
+- VOD search uses server-side `search` parameter on `get_ordered_list` and aggregates portal pages per `searchPortalPageBudget(q)`: `<3` chars → 1 page, `3–4` → 2, else 4 (`SEARCH_MAX_PORTAL_PAGES`), then `.slice(0, limit)` — `batman` returns 56 hits instead of the first page's 14 (~4.7 s through the 500 ms gate; `ba` ≈ 2.6 s). The frontend debounces with `CONFIG.UI.SEARCH_DEBOUNCE` (500 ms) and drops stale responses via a request generation counter
 - Live search is client-side filtering of channel names
 
 ## Subtitle Endpoints
@@ -98,6 +146,7 @@ Global search across VOD and live TV.
 Search OpenSubtitles for subtitles.
 - Query: `?vodId=X&title=Name&year=2024&season=1&episode=2&language=en&refresh=false`
 - Checks local SQLite cache first
+- OpenSubtitles query is built by `resolveSubtitleSearchParams`: title cleaned with `services/title-clean.js` (`RAGEBAIT (English) (4K)` → `RAGEBAIT`); year prefers `ratings.db`, else the portal year unless it is the current year or later (portal `year` is the *added* year for recent titles → omitted). Logged as `[SUBTITLES API] Query: "…" year=…`
 - Returns: `{ cached, results: [{ fileId, language, release, ... }], quota }`
 
 ### `POST /api/subtitles/download`

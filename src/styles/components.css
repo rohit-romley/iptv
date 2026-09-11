@@ -73,6 +73,11 @@
 }
 
 .content-card.skeleton .content-card-inner {
+    /* 2:3 poster box without `aspect-ratio` (unsupported on Chrome 56 legacy
+       TVs, where it collapsed to 0 px). Percent padding is width-relative, so
+       the box is the same size as an aspect-ratio: 2 / 3 poster. */
+    height: 0;
+    padding-bottom: 150%;
     background: linear-gradient(90deg,
             var(--bg-dark) 0%,
             var(--bg-hover) 50%,
@@ -180,6 +185,7 @@
 /* Hero Banner Section - Netflix Style */
 .hero-banner {
     position: relative;
+    z-index: 1;
     width: 100%;
     min-height: 80vh;
     max-height: 100vh;
@@ -352,6 +358,8 @@
     margin: 0 auto;
     width: 100%;
     min-height: 80vh;
+    /* Full-height box sits over the first Home/Movies rows; let row chrome receive clicks. */
+    pointer-events: none;
 }
 
 .hero-title {
@@ -402,6 +410,7 @@
     margin-top: 0.5rem;
     position: relative;
     z-index: 11;
+    pointer-events: auto;
 }
 
 .hero-btn-icon {
@@ -470,6 +479,7 @@
     width: 100%;
     padding: 1.25rem 0 3.5rem;
     margin: -0.5rem 0 -1.5rem;
+    overscroll-behavior-x: contain;
 }
 
 .content-row:hover .swiper,
@@ -651,6 +661,9 @@
     right: 0;
     bottom: 0;
     top: auto;
+    /* Contain tall previews to this card so they never paint over neighbors. */
+    max-height: 100%;
+    overflow: hidden;
     background: linear-gradient(180deg, rgba(20, 20, 20, 0) 0%, rgba(20, 20, 20, 0.88) 38%, #141414 100%);
     border-radius: 0 0 4px 4px;
     padding: 2.25rem 0.85rem 0.85rem;
@@ -668,6 +681,7 @@
     visibility: visible;
     pointer-events: auto;
     transform: translateY(0);
+    z-index: 130;
 }
 
 .content-card:hover .content-card-info {
@@ -754,20 +768,63 @@
     color: var(--text-dim);
 }
 
-/* Progress Bar for Continue Watching */
+/* Progress Bar for Continue Watching.
+   Markup: <div class="content-card-progress"><span style="width: NN%"></span></div>
+   placed inside .content-card-inner right after the poster <img>. It is a
+   normal-flow 4px bar pulled up over the poster's bottom edge (the poster
+   height is width-derived via aspect-ratio, so an absolute offset cannot
+   target it). Absent markup = no bar. */
 .content-card-progress {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 3px;
-    background: rgba(255, 255, 255, 0.3);
+    position: relative;
+    z-index: 3;
+    display: block;
+    width: 100%;
+    height: 4px;
+    margin-top: -4px;
+    background: rgba(255, 255, 255, 0.25);
+    overflow: hidden;
 }
 
-.content-card-progress-bar {
+.content-card-progress:empty {
+    display: none;
+}
+
+.content-card-progress > span {
+    display: block;
     height: 100%;
-    background: var(--netflix-red);
+    width: 0;
+    background: var(--accent);
     transition: width 0.3s ease;
+}
+
+/* Season / episode tiles: plain poster, no hover preview chrome, no SERIES badge,
+   and the title stays visible on hover (no preview replaces it). */
+.content-card.is-season .content-card-preview,
+.content-card.is-episode .content-card-preview,
+.content-card.is-season .content-card-series-badge,
+.content-card.is-episode .content-card-series-badge,
+.content-card.is-season .content-card-badge,
+.content-card.is-episode .content-card-badge {
+    display: none;
+}
+
+.content-card.is-season:hover,
+.content-card.is-episode:hover {
+    transform: scale(1.04);
+}
+
+.content-card.is-season:hover .content-card-info,
+.content-card.is-episode:hover .content-card-info {
+    opacity: 1;
+}
+
+/* Live channel tiles: small square logos must not be stretched into a blurry
+   2:3 poster. Same card box (aspect-ratio stays), logo letterboxed inside. */
+.content-card.is-channel .content-card-inner > img,
+.content-card.is-channel .content-card-poster {
+    object-fit: contain;
+    padding: 14%;
+    background: #141414;
 }
 
 /* Badges */
@@ -908,11 +965,62 @@
     margin: 0 auto;
 }
 
+.content-grid-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 2rem;
+}
+
 .content-grid-title {
     font-size: 2rem;
     font-weight: 700;
-    margin-bottom: 2rem;
     color: var(--text);
+    margin: 0;
+}
+
+.content-grid-sort {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.content-grid-sort-label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+}
+
+.content-grid-sort-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.vod-sort-btn {
+    padding: 0.4rem 0.75rem;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.vod-sort-btn:hover {
+    border-color: rgba(255, 255, 255, 0.4);
+}
+
+.vod-sort-btn.is-active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
 }
 
 .content-grid-items {
@@ -920,10 +1028,13 @@
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
     gap: 1.5rem;
     margin-bottom: 2rem;
+    overflow: visible;
 }
 
 .content-grid .content-card {
     width: 100%;
+    overflow: visible;
+    isolation: isolate;
 }
 
 .content-grid-footer {
@@ -1131,6 +1242,57 @@
     margin: 0;
 }
 
+/* Watched check — always on the poster (Netflix-style). Toggle mark/unmark. */
+.watched-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 12;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.55);
+    background: rgba(0, 0, 0, 0.5);
+    color: rgba(255, 255, 255, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.watched-badge-icon {
+    font-size: 0.85rem;
+    font-weight: 800;
+    line-height: 1;
+    opacity: 0.4;
+}
+
+.watched-badge.is-watched {
+    background: #46d369;
+    border-color: #46d369;
+    color: #141414;
+}
+
+.watched-badge.is-watched .watched-badge-icon {
+    opacity: 1;
+}
+
+.watched-badge:hover {
+    transform: scale(1.06);
+}
+
+.content-card .rating-badge,
+.search-result-item .rating-badge {
+    top: 42px;
+}
+
+.search-result-image .watched-badge {
+    top: 8px;
+    right: 8px;
+}
+
 /* Rating Badge */
 .rating-badge {
     position: absolute;
@@ -1180,6 +1342,13 @@
     100% {
         content: '...';
     }
+}
+
+/* Corner chrome stays below the hover action bar */
+.content-card:hover .watched-badge,
+.content-card:hover .rating-badge,
+.content-card:hover .content-card-series-badge {
+    z-index: 11;
 }
 
 /* Hide rating badge on hover when content card preview is shown */

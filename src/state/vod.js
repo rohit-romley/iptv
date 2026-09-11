@@ -5,6 +5,8 @@
 
 import { logger } from '../utils/logger.js';
 import { resolveVodListCachePlan } from '../utils/vod-cache.js';
+import { resolveVodSortby, vodListCacheKey } from '../utils/vod-sort-ui.js';
+import { sortEpisodesAscending, sortSeasonsAscending } from '../utils/vod-click.js';
 import { store } from './store.js';
 import { apiService } from '../services/api.js';
 import { storageService } from '../services/storage.js';
@@ -14,8 +16,12 @@ class VodState {
     this.viewMode = 'categories'; // 'categories', 'movies', 'seasons', 'episodes'
     this.currentSeries = null;
     this.currentSeason = null;
-    this.categoryCache = {}; // Cache movies by category
+    this.sortby = 'added';
+    this.categoryCache = {}; // Cache movies by category:sort
     this.refreshingCategoryIds = new Set();
+    // B1: series-probe results so movie clicks never re-hit /seasons.
+    this.knownSeriesIds = new Set();
+    this.knownMovieIds = new Set();
 
     this.pagination = this._createDefaultPagination();
     
@@ -120,16 +126,69 @@ class VodState {
     }
   }
 
-  _writeCategoryCache(categoryId, movies, pagination, timestamp = Date.now()) {
-    this.categoryCache[categoryId] = {
+  _resolveSortby(options = {}) {
+    return resolveVodSortby(options.sortby != null ? options.sortby : this.sortby);
+  }
+
+  _cacheKey(categoryId, sortby) {
+    return vodListCacheKey(categoryId, sortby);
+  }
+
+  _writeCategoryCache(categoryId, movies, pagination, timestamp = Date.now(), sortby) {
+    const key = this._cacheKey(categoryId, sortby != null ? sortby : this.sortby);
+    this.categoryCache[key] = {
       movies: Array.isArray(movies) ? [...movies] : [],
       pagination: { ...pagination },
       timestamp
     };
   }
 
+  clearCategoryListCache(categoryId, sortby) {
+    const resolved = this._resolveSortby({ sortby });
+    const key = this._cacheKey(categoryId, resolved);
+    delete this.categoryCache[key];
+    delete this.categoryCache[categoryId];
+    storageService.clearCachedVodMovies(categoryId, resolved);
+  }
+
+  /** B1: remember a /seasons probe outcome (series vs movie). */
+  rememberSeriesProbe(vodId, isSeries) {
+    if (vodId == null || vodId === '') return;
+    const key = String(vodId);
+    if (isSeries) {
+      this.knownSeriesIds.add(key);
+      this.knownMovieIds.delete(key);
+    } else {
+      this.knownMovieIds.add(key);
+      this.knownSeriesIds.delete(key);
+    }
+  }
+
+  isKnownSeries(vodId) {
+    if (vodId == null || vodId === '') return false;
+    return this.knownSeriesIds.has(String(vodId));
+  }
+
+  isKnownMovie(vodId) {
+    if (vodId == null || vodId === '') return false;
+    return this.knownMovieIds.has(String(vodId));
+  }
+
+  /** B2: find a movie tile in any in-memory category bucket. */
+  findCachedMovieById(vodId) {
+    if (vodId == null || vodId === '') return null;
+    const target = String(vodId);
+    for (const bucket of Object.values(this.categoryCache || {})) {
+      const list = bucket && bucket.movies;
+      if (!Array.isArray(list)) continue;
+      const match = list.find((movie) => movie && movie.id != null && String(movie.id) === target);
+      if (match) return match;
+    }
+    return null;
+  }
+
   _scheduleCategoryRefresh(category, initialPage, options = {}) {
-    const id = String(category.id);
+    const id = this._cacheKey(category.id, this._resolveSortby(options));
     if (this.refreshingCategoryIds.has(id)) {
       return;
     }
@@ -165,25 +224,31 @@ class VodState {
   }
 
   async loadMoviesInCategory(category, initialPage = 1, useCache = true, options = {}) {
+    const sortby = this._resolveSortby(options);
+    const publish = options.preserveViewMode !== true;
+
     logger.state.info('Loading movies in category', {
       categoryId: category.id,
       categoryTitle: category.title,
       initialPage,
+      sortby,
       preserveViewMode: options.preserveViewMode === true,
       useCache
     });
 
     // Home-row prefetch must not flip seasons/episodes back to movies
     const shouldSetMoviesView = options.preserveViewMode !== true;
+    const cacheKey = this._cacheKey(category.id, sortby);
 
+    const legacyMemory = sortby === 'added' ? this.categoryCache[category.id] : null;
     const plan = resolveVodListCachePlan({
       useCache,
-      memoryCache: this.categoryCache[category.id] || null,
-      storageCache: useCache ? storageService.getCachedVodMovies(category.id) : null
+      memoryCache: this.categoryCache[cacheKey] || legacyMemory || null,
+      storageCache: useCache ? storageService.getCachedVodMovies(category.id, sortby) : null
     });
 
     if (plan.source === 'memory') {
-      const memCached = this.categoryCache[category.id];
+      const memCached = this.categoryCache[cacheKey] || legacyMemory;
       logger.state.info('Using in-memory cached category data', {
         categoryId: category.id,
         cachedMovies: memCached.movies.length,
@@ -191,14 +256,17 @@ class VodState {
         refresh: plan.refresh
       });
 
-      store.setState({
-        vodMovies: memCached.movies,
-        currentVodCategory: category
-      }, 'vodState.loadMoviesInCategory.memCache');
+      if (publish) {
+        this.sortby = sortby;
+        store.setState({
+          vodMovies: memCached.movies,
+          currentVodCategory: category
+        }, 'vodState.loadMoviesInCategory.memCache');
 
-      this.pagination = this._restorePagination(memCached.pagination, category.id);
-      if (shouldSetMoviesView) {
-        this.viewMode = 'movies';
+        this.pagination = this._restorePagination(memCached.pagination, category.id);
+        if (shouldSetMoviesView) {
+          this.viewMode = 'movies';
+        }
       }
 
       if (plan.refresh) {
@@ -209,28 +277,33 @@ class VodState {
     }
 
     if (plan.source === 'storage') {
-      const cached = storageService.getCachedVodMovies(category.id);
+      const cached = storageService.getCachedVodMovies(category.id, sortby);
       logger.state.info('Using localStorage cached category data', {
         categoryId: category.id,
         cachedMovies: cached.data.length,
         isStale: cached.isStale
       });
 
-      store.setState({
-        vodMovies: cached.data,
-        currentVodCategory: category
-      }, 'vodState.loadMoviesInCategory.storageCache');
+      if (publish) {
+        this.sortby = sortby;
+        store.setState({
+          vodMovies: cached.data,
+          currentVodCategory: category
+        }, 'vodState.loadMoviesInCategory.storageCache');
 
-      this.pagination = this._restorePagination(cached.pagination, category.id);
-      if (!cached.pagination) {
-        this.pagination.loadedPages = 1;
-        this.pagination.totalItems = cached.data.length;
-      }
+        this.pagination = this._restorePagination(cached.pagination, category.id);
+        if (!cached.pagination) {
+          this.pagination.loadedPages = 1;
+          this.pagination.totalItems = cached.data.length;
+        }
 
-      this._writeCategoryCache(category.id, cached.data, this.pagination, cached.timestamp);
+        this._writeCategoryCache(category.id, cached.data, this.pagination, cached.timestamp, sortby);
 
-      if (shouldSetMoviesView) {
-        this.viewMode = 'movies';
+        if (shouldSetMoviesView) {
+          this.viewMode = 'movies';
+        }
+      } else {
+        this._writeCategoryCache(category.id, cached.data, cached.pagination || this._createDefaultPagination(category.id), cached.timestamp, sortby);
       }
 
       if (plan.refresh) {
@@ -240,18 +313,40 @@ class VodState {
       return cached.data;
     }
 
-    this.pagination = this._createDefaultPagination(category.id);
-
-    if (shouldSetMoviesView) {
-      this.viewMode = 'movies';
+    if (publish) {
+      this.pagination = this._createDefaultPagination(category.id);
+      if (shouldSetMoviesView) {
+        this.viewMode = 'movies';
+      }
     }
 
-    const movies = await this.loadMoviePages(category, initialPage, 1);
+    const movies = await this.loadMoviePages(category, initialPage, 1, { sortby, publish });
+    if (publish) {
+      this.sortby = sortby;
+    }
 
     return movies;
   }
 
-  async loadMoviePages(category, startPage, numPages) {
+  async loadMoviePages(category, startPage, numPages, extras = {}) {
+    const sortby = this._resolveSortby(extras);
+    const publish = extras.publish !== false;
+
+    if (!publish) {
+      const data = await apiService.fetchVodMovies(category.id, startPage, '', { sortby });
+      const movies = data.movies || [];
+      const pagination = {
+        ...this._createDefaultPagination(category.id),
+        totalPages: data.page_count || 0,
+        totalItems: data.total_items || 0,
+        loadedPages: 1,
+        hasMore: 1 < (data.page_count || 0)
+      };
+      this._writeCategoryCache(category.id, movies, pagination, Date.now(), sortby);
+      storageService.setCachedVodMovies(category.id, movies, pagination, sortby);
+      return movies;
+    }
+
     // Load first page to get pagination info
     if (this.pagination.totalPages === 0 && startPage === 1) {
       logger.state.debug('Loading first page to get pagination info', {
@@ -259,7 +354,7 @@ class VodState {
       });
 
       try {
-        const data = await apiService.fetchVodMovies(category.id, 1);
+        const data = await apiService.fetchVodMovies(category.id, 1, '', { sortby });
         
         this.pagination.totalPages = data.page_count || 0;
         this.pagination.totalItems = data.total_items || 0;
@@ -273,10 +368,10 @@ class VodState {
           currentVodCategory: category
         }, 'vodState.loadMoviePages.first');
 
-        this._writeCategoryCache(category.id, movies, this.pagination);
+        this._writeCategoryCache(category.id, movies, this.pagination, Date.now(), sortby);
 
         // Cache in localStorage
-        storageService.setCachedVodMovies(category.id, movies, this.pagination);
+        storageService.setCachedVodMovies(category.id, movies, this.pagination, sortby);
 
         logger.state.info('First page loaded', {
           categoryId: category.id,
@@ -328,7 +423,7 @@ class VodState {
 
     try {
       const loadPromises = pagesToLoad.map(page =>
-        apiService.fetchVodMovies(category.id, page)
+        apiService.fetchVodMovies(category.id, page, '', { sortby })
           .then(data => ({ page, data }))
           .catch(err => {
             logger.state.error('Page load failed', {
@@ -372,10 +467,10 @@ class VodState {
 
       this.pagination.hasMore = this.pagination.loadedPages < this.pagination.totalPages;
 
-      this._writeCategoryCache(category.id, uniqueMovies, this.pagination);
+      this._writeCategoryCache(category.id, uniqueMovies, this.pagination, Date.now(), sortby);
 
       // Update localStorage cache
-      storageService.setCachedVodMovies(category.id, uniqueMovies, this.pagination);
+      storageService.setCachedVodMovies(category.id, uniqueMovies, this.pagination, sortby);
 
       store.setState({
         vodMovies: uniqueMovies
@@ -470,7 +565,7 @@ class VodState {
     if (currentCategory) {
       try {
         const timer = logger.startTimer('searchMovies(server)');
-        const data = await apiService.fetchVodMovies(currentCategory.id, 1, query);
+        const data = await apiService.fetchVodMovies(currentCategory.id, 1, query, { sortby: this.sortby });
         timer.end({ results: data.movies?.length || 0 });
 
         logger.state.info('Movies searched (server-side)', {
@@ -499,10 +594,12 @@ class VodState {
 
     try {
       const data = await apiService.fetchSeasons(series.id);
-      const seasons = data.seasons || [];
+      // G5: S1-first ascending by numeric season_number.
+      const seasons = sortSeasonsAscending(data.seasons || []);
 
       this.currentSeries = series;
       this.viewMode = 'seasons';
+      this.rememberSeriesProbe(series.id, true);
 
       store.setState({
         vodSeasons: seasons,
@@ -521,6 +618,7 @@ class VodState {
       const isExpectedError = error.message && error.message.includes('This is not a series');
       
       if (isExpectedError) {
+        this.rememberSeriesProbe(series.id, false);
         logger.state.debug('Item is not a series', { 
           seriesId: series.id,
           seriesName: series.name 
@@ -552,7 +650,8 @@ class VodState {
 
     try {
       const data = await apiService.fetchEpisodes(this.currentSeries.id, season.id);
-      const episodes = data.episodes || [];
+      // B4: E1-first ascending (portal returns newest-first).
+      const episodes = sortEpisodesAscending(data.episodes || []);
 
       this.currentSeason = season;
       this.viewMode = 'episodes';
@@ -637,6 +736,7 @@ class VodState {
     this.viewMode = 'categories';
     this.currentSeries = null;
     this.currentSeason = null;
+    this.sortby = 'added';
     this.pagination = this._createDefaultPagination();
 
     store.setState({
@@ -658,6 +758,10 @@ class VodState {
 
   getViewMode() {
     return this.viewMode;
+  }
+
+  getSortby() {
+    return this.sortby;
   }
 
   getCurrentSeries() {

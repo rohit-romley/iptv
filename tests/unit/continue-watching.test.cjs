@@ -60,6 +60,17 @@ test('Continue Watching omits finished titles and items missing tile identity', 
 });
 
 
+test('Continue Watching omits click-only titles with no real progress', async () => {
+  const { buildContinueWatchingRow } = await import('../../src/services/continue-watching.js');
+  const row = buildContinueWatchingRow({
+    history: [
+      { id: 'kill', type: 'vod', name: 'Kill', screenshot_uri: '/k.jpg' }
+    ],
+    getPosition: () => null
+  });
+  assert.equal(row, null);
+});
+
 test('Continue Watching is the first Home content row when history has in-progress items', async () => {
   const { buildContinueWatchingRow, orderVodHomeGroups } = await import('../../src/services/continue-watching.js');
 

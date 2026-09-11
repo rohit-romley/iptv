@@ -39,7 +39,7 @@ test('Home all-rows prepend Continue Watching from persisted VOD watch history',
   const builder = read(path.resolve(__dirname, '../../src/services/continue-watching.js'));
   assert.match(builder, /Continue Watching/);
   const continueIdx = method.indexOf('continue-watching');
-  const myListIdx = method.indexOf("movieGroups['my-list']");
+  const myListIdx = method.search(/(movieGroups|model\.groups|groups)\['my-list'\]/);
   assert.ok(continueIdx !== -1 && myListIdx !== -1 && continueIdx < myListIdx, 'Continue Watching must be prepended before My List');
 });
 
@@ -58,9 +58,26 @@ test('Play writes existing VOD item fields to watch history', () => {
     'Browsing a series title must not write Continue Watching'
   );
   const playVod = extractMethod(source, 'playVod');
-  assert.match(playVod, /this\.recordWatchHistory\(movie/);
+  assert.equal(
+    /this\.recordWatchHistory\(movie/.test(playVod),
+    false,
+    'Starting a movie must not add taste/history until 30% played'
+  );
+  assert.match(playVod, /rememberPlaybackCatalog/);
   const playEpisode = extractMethod(source, 'playEpisode');
-  assert.match(playEpisode, /this\.recordWatchHistory\(series/);
+  assert.equal(
+    /this\.recordWatchHistory\(series/.test(playEpisode),
+    false,
+    'Starting an episode must not add series taste until two episodes progress'
+  );
+  assert.match(playEpisode, /rememberPlaybackCatalog/);
+  const persist = extractMethod(source, 'persistPlaybackPosition');
+  assert.match(persist, /maybePromoteWatchHistory/);
+  assert.equal(
+    persist.includes('this.recordWatchHistory'),
+    false,
+    'Position saves must not write taste history; only maybePromoteWatchHistory may'
+  );
 });
 
 test('Playback resume persists and restores position for VOD and episodes', () => {
@@ -162,6 +179,21 @@ test('Hero-hidden series header stays fully below the sticky top nav after scrol
   );
 });
 
+
+test('VOD posters render a watched toggle badge', () => {
+  const source = read(MAIN_JS_PATH);
+  assert.match(source, /renderWatchedBadge/);
+  assert.match(source, /shouldShowWatchedBadge/);
+  assert.match(source, /watched-badge/);
+  assert.match(source, /toggleWatched/);
+  const show = extractMethod(source, 'shouldShowWatchedBadge');
+  assert.match(show, /seasons/);
+  assert.match(show, /episodes/);
+  assert.equal(show.includes("=== 'movies'"), false);
+  const css = read(path.resolve(__dirname, '../../src/styles/components.css'));
+  assert.match(css, /\.watched-badge/);
+  assert.match(css, /\.watched-badge\.is-watched/);
+});
 
 test('loadVodHomeRows builds Continue Watching via buildContinueWatchingRow', () => {
   const source = read(MAIN_JS_PATH);

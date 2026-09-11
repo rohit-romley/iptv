@@ -1,146 +1,94 @@
 /**
  * Swiper Manager
- * Manages Swiper carousel instances
+ * Manages Swiper carousel instances, one per `.swiper` container.
+ *
+ * Per-row API (initializeSwiper / updateSwiper / destroySwiper) lets the Home
+ * reconciler and Live TV paging touch only the row that changed;
+ * initializeSwipers() / destroyAll() remain for whole-view repaints.
  */
 
 import Swiper from 'swiper';
 import { Navigation } from 'swiper/modules';
 import { logger } from './logger.js';
+import { attachRowWheel, detachRowWheel } from './swiper-row-wheel.js';
+import { buildRowSwiperOptions, createSwiperRegistry } from './swiper-registry.js';
+
+function createRowSwiper(swiperContainer) {
+  return new Swiper(swiperContainer, buildRowSwiperOptions(swiperContainer, { modules: [Navigation] }));
+}
 
 class SwiperManager {
   constructor() {
-    this.instances = [];
+    this.registry = createSwiperRegistry({
+      createSwiper: createRowSwiper,
+      attachWheel: attachRowWheel,
+      detachWheel: detachRowWheel,
+      onError: (phase, error) => {
+        logger.warn(`Swiper ${phase} failed`, { error: error && error.message }, 'UI');
+      }
+    });
     logger.debug('Swiper manager initialized', {}, 'UI');
   }
 
-  initializeSwipers(container = document) {
-    logger.info('Initializing Swiper instances', {}, 'UI');
-    const timer = logger.startTimer('initializeSwipers');
-
-    // Destroy existing instances first
-    this.destroyAll();
-
-    const swiperContainers = container.querySelectorAll('.swiper');
-    
-    if (swiperContainers.length === 0) {
-      logger.debug('No swiper containers found', {}, 'UI');
-      timer.end({ count: 0 });
-      return;
+  /** Idempotent per container: returns the existing instance when there is one. */
+  initializeSwiper(rowEl) {
+    const swiper = this.registry.initializeSwiper(rowEl);
+    if (swiper) {
+      logger.trace('Swiper initialized', { slides: swiper.slides ? swiper.slides.length : 0 }, 'UI');
     }
+    return swiper;
+  }
 
-    logger.debug('Found swiper containers', { count: swiperContainers.length }, 'UI');
+  /** After slides changed inside an existing row: update() with the translate preserved. */
+  updateSwiper(rowEl) {
+    return this.registry.updateSwiper(rowEl);
+  }
 
-    swiperContainers.forEach((swiperContainer, index) => {
-      try {
-        const swiper = new Swiper(swiperContainer, {
-          modules: [Navigation],
-          slidesPerView: 'auto',
-          spaceBetween: 10,
-          freeMode: true,
-          // freeMode otherwise treats a tap as a drag and swallows .content-card clicks
-          preventClicks: false,
-          preventClicksPropagation: false,
-          threshold: 10,
-          navigation: {
-            nextEl: swiperContainer.querySelector('.swiper-button-next'),
-            prevEl: swiperContainer.querySelector('.swiper-button-prev'),
-          },
-          breakpoints: {
-            320: {
-              slidesPerView: 2,
-              spaceBetween: 8,
-            },
-            640: {
-              slidesPerView: 3,
-              spaceBetween: 10,
-            },
-            768: {
-              slidesPerView: 'auto',
-              spaceBetween: 10,
-            },
-          },
-        });
+  destroySwiper(rowEl) {
+    return this.registry.destroySwiper(rowEl);
+  }
 
-        this.instances.push(swiper);
+  getSwiper(rowEl) {
+    return this.registry.getSwiper(rowEl);
+  }
 
-        logger.trace('Swiper initialized', {
-          index,
-          slides: swiper.slides.length
-        }, 'UI');
-
-      } catch (error) {
-        logger.error('Failed to initialize swiper', {
-          index,
-          error: {
-            message: error.message,
-            stack: error.stack
-          }
-        }, 'UI');
-      }
-    });
-
-    const duration = timer.end({ count: this.instances.length });
-
+  /** Whole-view repaint: destroy everything, then init every `.swiper` under `container`. */
+  initializeSwipers(container = document) {
+    const timer = logger.startTimer('initializeSwipers');
+    this.destroyAll();
+    const instances = this.registry.initializeAll(container);
+    const duration = timer.end({ count: instances.length });
     logger.info('Swiper instances initialized', {
-      count: this.instances.length,
+      count: instances.length,
       duration: `${duration.toFixed(2)}ms`
     }, 'UI');
   }
 
   destroyAll() {
-    if (this.instances.length === 0) {
+    const count = this.registry.getInstanceCount();
+    if (count === 0) {
       return;
     }
-
-    logger.debug('Destroying Swiper instances', { count: this.instances.length }, 'UI');
-
-    this.instances.forEach((swiper, index) => {
-      try {
-        if (swiper && swiper.destroy) {
-          swiper.destroy(true, true);
-          logger.trace('Swiper destroyed', { index }, 'UI');
-        }
-      } catch (error) {
-        logger.warn('Error destroying swiper', {
-          index,
-          error: error.message
-        }, 'UI');
-      }
-    });
-
-    this.instances = [];
-    logger.debug('All Swiper instances destroyed', {}, 'UI');
+    logger.debug('Destroying Swiper instances', { count }, 'UI');
+    this.registry.destroyAll();
   }
 
   updateAll() {
-    logger.debug('Updating Swiper instances', { count: this.instances.length }, 'UI');
-
-    this.instances.forEach((swiper, index) => {
-      try {
-        if (swiper && swiper.update) {
-          swiper.update();
-        }
-      } catch (error) {
-        logger.warn('Error updating swiper', {
-          index,
-          error: error.message
-        }, 'UI');
-      }
-    });
+    logger.debug('Updating Swiper instances', { count: this.registry.getInstanceCount() }, 'UI');
+    this.registry.updateAll();
   }
 
   getInstances() {
-    return this.instances;
+    return this.registry.getInstances();
   }
 
   getInstanceCount() {
-    return this.instances.length;
+    return this.registry.getInstanceCount();
   }
 }
 
 // Create singleton instance
 const swiperManager = new SwiperManager();
 
-export { swiperManager };
+export { swiperManager, SwiperManager };
 export default swiperManager;
-

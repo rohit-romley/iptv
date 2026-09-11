@@ -44,4 +44,23 @@ export function formatPlayerTitle({ movie, series, season, episode } = {}) {
   return [seriesName, label].filter(Boolean).join(' · ');
 }
 
-export default { formatPlayerTitle };
+/**
+ * Transport clock: `m:ss` under an hour, `h:mm:ss` from one hour (`1:33:49`,
+ * never `93:49`). Non-finite / negative input renders `0:00`.
+ */
+export function formatPlaybackTime(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return '0:00';
+
+  const total = Math.floor(value);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(secs).padStart(2, '0')}`;
+}
+
+export default { formatPlayerTitle, formatPlaybackTime };
