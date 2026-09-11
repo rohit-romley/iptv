@@ -326,9 +326,64 @@
     background-size: cover;
     background-position: center;
     opacity: 0.85;
-    transition: opacity 0.5s;
+    transition: opacity 0.3s ease;
     z-index: 0;
     filter: saturate(1.05);
+}
+
+/* F1: TMDB landscape backdrop swapped in over the portal poster. Faces sit in
+   the upper third of most stills, so anchor a little above centre. */
+.hero-backdrop.has-backdrop {
+    background-size: cover;
+    background-position: center 20%;
+    filter: none;
+}
+
+/* Mid-crossfade: fade out, swap the image, fade back in (HERO_BACKDROP_SWAP_MS). */
+.hero-backdrop.is-swapping {
+    opacity: 0;
+}
+
+/* F1: structured hero meta line (year · runtime/seasons · rating · certification) */
+.hero-meta-item {
+    white-space: nowrap;
+}
+
+.hero-meta-item + .hero-meta-item::before {
+    content: '·';
+    margin-right: 0.75rem;
+    opacity: 0.7;
+}
+
+.hero-meta .dm-chip {
+    font-size: 0.7em;
+    text-shadow: none;
+}
+
+/* F1: TMDB genre pills under the meta line (max 3) */
+.hero-genres {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    animation: slideInLeft 0.9s ease;
+}
+
+.hero-genres[hidden],
+.hero-genres:empty {
+    display: none;
+}
+
+.hero-genre {
+    font-size: clamp(0.7rem, 0.9vw, 0.85rem);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    padding: 0.2rem 0.7rem;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.35);
+    text-shadow: none;
 }
 
 .hero-video {
@@ -650,6 +705,55 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+.content-card-meta-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+/* F1: quality / language chips parsed off the portal title (display-title.js) */
+.title-chip {
+    display: inline-block;
+    flex: none;
+    font-size: 0.6rem;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 3px;
+    padding: 0.15rem 0.3rem;
+    vertical-align: middle;
+}
+
+.title-chip-quality {
+    color: #fff;
+    border-color: rgba(255, 255, 255, 0.55);
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.title-chip-language {
+    text-transform: none;
+}
+
+/* F1: missing / broken poster → initials tile (also lit via <img onerror>) */
+.content-card-fallback {
+    font-size: 1.75rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    color: rgba(255, 255, 255, 0.75);
+    background: linear-gradient(160deg, #2a2a2a 0%, #141414 100%);
+    text-transform: uppercase;
+    user-select: none;
 }
 
 /* Hover Preview Overlay - Netflix Style */
@@ -724,6 +828,18 @@
 
 .content-card-preview-btn.play:hover {
     background: rgba(255, 255, 255, 0.9);
+}
+
+/* F1: Continue Watching ✕ — forget resume state for this title */
+.content-card-preview-btn.remove {
+    margin-left: auto;
+    font-size: 0.8rem;
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.content-card-preview-btn.remove:hover {
+    background: rgba(229, 9, 20, 0.85);
+    border-color: rgba(229, 9, 20, 0.95);
 }
 
 .content-card-preview-meta {
@@ -1242,6 +1358,21 @@
     margin: 0;
 }
 
+/* F1: My List tab with nothing saved */
+.empty-state.my-list-empty {
+    min-height: 40vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4rem 2rem;
+}
+
+.empty-state.my-list-empty p {
+    font-size: 1.125rem;
+    max-width: 32rem;
+    line-height: 1.5;
+}
+
 /* Watched check — always on the poster (Netflix-style). Toggle mark/unmark. */
 .watched-badge {
     position: absolute;
@@ -1377,112 +1508,9 @@
     border-color: white;
 }
 
-/* Detail overlay — More Info */
-.detail-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 1400;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 4vh 4%;
-}
-
+/* Detail overlay root — layout, chrome and children are owned by
+   src/ui/detail-modal.js + detail-modal.css (.dm-root). Only the hidden
+   state lives here so the empty root never paints before the module runs. */
 .detail-overlay[hidden] {
     display: none;
-}
-
-.detail-overlay-backdrop {
-    position: absolute;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-}
-
-.detail-overlay-panel {
-    position: relative;
-    z-index: 1;
-    width: min(820px, 100%);
-    max-height: 90vh;
-    overflow: auto;
-    background: var(--netflix-dark);
-    border-radius: 8px;
-    box-shadow: var(--shadow-xl);
-}
-
-.detail-overlay-close {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    z-index: 2;
-    width: 36px;
-    height: 36px;
-    border: none;
-    border-radius: 50%;
-    background: rgba(0, 0, 0, 0.7);
-    color: white;
-    cursor: pointer;
-}
-
-.detail-overlay-hero {
-    position: relative;
-    min-height: 360px;
-}
-
-.detail-overlay-backdrop-image {
-    position: absolute;
-    inset: 0;
-    background-size: cover;
-    background-position: center top;
-    opacity: 0.7;
-    filter: saturate(1.05);
-}
-
-.detail-overlay-backdrop-image::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(180deg, rgba(20, 20, 20, 0.15) 0%, #141414 88%);
-}
-
-.detail-overlay-hero-content {
-    position: relative;
-    z-index: 1;
-    padding: 5.5rem 2rem 2rem;
-}
-
-.detail-overlay-title {
-    margin: 0 0 0.75rem;
-    font-size: clamp(1.75rem, 4vw, 2.75rem);
-    font-weight: 800;
-}
-
-.detail-overlay-meta {
-    color: var(--text-dim);
-    margin-bottom: 0.5rem;
-    font-weight: 600;
-}
-
-.detail-overlay-cast {
-    color: var(--text);
-    margin-bottom: 1rem;
-    font-size: 0.9rem;
-    line-height: 1.4;
-    max-width: 40rem;
-}
-
-.detail-overlay-cast[hidden] {
-    display: none;
-}
-
-.detail-overlay-description {
-    max-width: 40rem;
-    line-height: 1.5;
-    color: var(--text);
-    margin-bottom: 1.5rem;
-}
-
-.detail-overlay-actions {
-    display: flex;
-    gap: 0.75rem;
-    flex-wrap: wrap;
 }

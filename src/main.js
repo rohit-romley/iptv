@@ -46,6 +46,7 @@ import {
   resolveVodClickAction,
   isSeasonItem,
   isEpisodeItem,
+  isSeriesFlag,
   toSeasonTile,
   toEpisodeTile,
   resolveTitleRoute,
@@ -91,6 +92,12 @@ import {
   watchedBadgeHtml,
   watchedBadgeModel
 } from './utils/watch-status.js';
+import { createDetailModal } from './ui/detail-modal.js';
+import { showToast } from './ui/toast.js';
+import { buildMetaLine } from './utils/detail-meta.js';
+import { displayTitle, parseDisplayTitle, titleChipsHtml } from './utils/display-title.js';
+import { top10RowItems, rankBadgeHtml } from './utils/top10.js';
+import { channelInitials } from './utils/live-tiles.js';
 
 // Make copyToClipboard available globally for inline onclick handlers
 window.copyToClipboard = copyToClipboard;
@@ -100,6 +107,14 @@ window.copyToClipboard = copyToClipboard;
 const RESUME_CARD_AUTO_DISMISS_MS = 30000;
 // G8: retry delay when Live TV paging is blocked by an in-flight load.
 const LIVE_LOAD_MORE_RETRY_MS = 600;
+// F1: hero backdrop crossfade (portal art → TMDB landscape backdrop).
+const HERO_BACKDROP_SWAP_MS = 300;
+// F1: poster <img> in the first N rows load eagerly; the rest are lazy.
+const EAGER_IMAGE_ROW_COUNT = 2;
+// F1: at most this many genre pills under the hero meta line.
+const HERO_GENRE_LIMIT = 3;
+const CONTINUE_WATCHING_ROW_ID = 'continue-watching';
+const DRILL_DOWN_VIEW_MODES = new Set(['seasons', 'episodes']);
 
 /**
  * Application Class
@@ -151,8 +166,13 @@ class IPTVApp {
     this.ratingHydrateToken = 0;
     this.ratingObserver = null;
     this.pendingResumePosition = null;
-    this.currentDetailItem = null;
-    this.currentDetailType = null;
+    // F1: Netflix-style detail modal (src/ui/detail-modal.js); built in setupDetailModal.
+    this.detailModal = null;
+    // Seasons the modal fetched per series id — feeds vodState.setSeriesContext on play.
+    this.detailSeasonsBySeries = {};
+    // Render token whose hero meta line was already replaced by TMDB data.
+    this.heroMetaTokenFromTmdb = 0;
+    this.heroBackdropSwapTimer = null;
     this.suppressHero = false;
     this.currentPlaybackMode = PLAYBACK_MODES.FALLBACK;
     this.isRemoteController = window.location.pathname === '/remote';
@@ -200,6 +220,9 @@ class IPTVApp {
 
       // Setup event listeners
       this.setupEventListeners();
+
+      // Netflix-style title detail modal (More Info / tile click)
+      this.setupDetailModal();
 
       // Show HTTPS warning if needed
       if (CONFIG.IS_HTTPS && CONFIG.FEATURES.ENABLE_HTTPS_WARNING) {
@@ -270,6 +293,7 @@ class IPTVApp {
       heroBackdrop: qs('#hero-backdrop'),
       heroTitle: qs('#hero-title'),
       heroMeta: qs('#hero-meta'),
+      heroGenres: qs('#hero-genres'),
       heroDescription: qs('#hero-description'),
       heroPlayBtn: qs('#hero-play-btn'),
       heroInfoBtn: qs('#hero-info-btn'),
@@ -314,17 +338,8 @@ class IPTVApp {
       searchOverlayInput: qs('#search-overlay-input'),
       searchOverlayResults: qs('#search-overlay-results'),
 
-      // Detail overlay
+      // Detail modal root (children are owned by src/ui/detail-modal.js)
       detailOverlay: qs('#detail-overlay'),
-      detailOverlayBackdrop: qs('#detail-overlay-backdrop'),
-      detailOverlayClose: qs('#detail-overlay-close'),
-      detailBackdrop: qs('#detail-backdrop'),
-      detailTitle: qs('#detail-title'),
-      detailMeta: qs('#detail-meta'),
-      detailCast: qs('#detail-cast'),
-      detailDescription: qs('#detail-description'),
-      detailPlayBtn: qs('#detail-play-btn'),
-      detailListBtn: qs('#detail-list-btn'),
 
       // Resume card (G3)
       miniPlayer: qs('#mini-player'),
@@ -413,12 +428,63 @@ class IPTVApp {
     this.elements.heroInfoBtn?.addEventListener('click', () => this.handleHeroInfo());
     this.elements.heroVolumeBtn?.addEventListener('click', () => this.handleHeroVolume());
 
-    this.elements.detailOverlayClose?.addEventListener('click', () => this.closeDetailOverlay());
-    this.elements.detailOverlayBackdrop?.addEventListener('click', () => this.closeDetailOverlay());
-    this.elements.detailPlayBtn?.addEventListener('click', () => this.handleDetailPlay());
-    this.elements.detailListBtn?.addEventListener('click', () => this.handleDetailListToggle());
-
     logger.info('Event listeners setup complete', {}, 'UI');
+  }
+
+  /**
+   * F1: build the Netflix-style detail modal once. The module owns the DOM
+   * inside #detail-overlay; every portal/TMDB/storage/playback concern comes
+   * in through these callbacks. `/meta` image URLs are already proxied, so
+   * `imageUrl` is only applied to raw portal paths (module decides).
+   */
+  setupDetailModal() {
+    const root = this.elements.detailOverlay;
+    if (!root) {
+      logger.ui.warn('Detail modal root missing; More Info disabled');
+      return;
+    }
+    this.detailModal = createDetailModal({
+      root,
+      escapeHtml: (text) => this.escapeHtml(text),
+      imageUrl: (url, options) => imageProxyService.getProxyUrl(url, options),
+      callbacks: {
+        fetchMeta: (item, kind) => apiService.fetchTitleMeta(item.id, {
+          title: item.name,
+          year: item.year,
+          kind,
+          category: item.category_name || item.category_title
+        }),
+        fetchSeasonMeta: (item, seasonNumber) => apiService.fetchSeasonMeta(item.id, seasonNumber, {
+          title: item.name,
+          year: item.year
+        }),
+        // Silent: never flips viewMode / hero (the Home rows stay underneath).
+        fetchSeasons: async (item) => {
+          const seasons = await vodState.loadSeasons(item, { silent: true });
+          this.detailSeasonsBySeries[String(item.id)] = seasons;
+          return seasons;
+        },
+        fetchEpisodes: async (item, season) => {
+          const episodes = await vodState.loadEpisodes(season, { silent: true, series: item });
+          // Next episode in the player reads this cache.
+          this.cacheSeasonEpisodes(season.id, episodes);
+          return episodes;
+        },
+        isSeriesHint: (item) => this.isSeriesHint(item),
+        getMovieProgress: (item) => storageService.getPlaybackPosition(item.id, 'vod'),
+        getEpisodeProgress: (seriesId) => storageService.getEpisodeProgressMap(seriesId),
+        isInMyList: (item) => this.isInMyList(item, 'vod'),
+        // The modal shows its own toast for these two.
+        toggleMyList: (item) => this.toggleMyList(item, 'vod', { toast: false }),
+        isWatched: (item) => this.isTitleWatched(item),
+        toggleWatched: (item) => this.toggleWatched(item, 'vod', { toast: false }),
+        onPlay: (item, { resume } = {}) => this.playVodFromDetail(item, { resume }),
+        onPlayEpisode: (series, season, episode, { resume } = {}) => this.playEpisodeFromDetail(series, season, episode, { resume }),
+        onOpenTitle: (similar) => this.openTitle(similar),
+        onClose: () => this.handleDetailModalClosed(),
+        showToast: (message, options) => showToast(message, options)
+      }
+    });
   }
 
   async loadInitialData() {
@@ -655,7 +721,14 @@ class IPTVApp {
 
           if (type === 'vod') {
             const movie = results.find(r => String(r.id) === id);
-            if (movie) {
+            // Netflix: a title opens its detail modal; the drill-down state
+            // underneath is only reset when playback actually starts.
+            if (!movie) return;
+            if (this.detailModal) {
+              // F1: search result → detail modal (Netflix); Home stays underneath.
+              this.openDetailOverlay(movie, 'vod');
+            } else {
+              // No modal root (remote page): legacy direct open.
               vodState.goBackToMovies();
               await this.handleVodItemClick(movie);
             }
@@ -789,7 +862,11 @@ class IPTVApp {
       try {
         let episodes = [];
         if (vodState.getCurrentSeries() && String(vodState.getCurrentSeries().id) === String(series.id)) {
-          episodes = await vodState.loadEpisodes(season);
+          // F1: a modal-launched play is not in the episodes drill-down; a
+          // silent load keeps viewMode (and the Home rows underneath) intact.
+          const silent = vodState.getViewMode() !== 'episodes';
+          episodes = await vodState.loadEpisodes(season, { silent, series });
+          if (silent) vodState.setSeriesContext(series, season, { episodes });
         } else {
           const data = await apiService.fetchEpisodes(series.id, season.id);
           episodes = (data && data.episodes) || [];
@@ -1203,7 +1280,7 @@ class IPTVApp {
     this.currentHeroType = type;
 
     const rawName = content.name || 'Unknown';
-    const name = type === 'vod' ? (cleanTitleForApi(rawName) || rawName) : rawName;
+    const name = (type === 'vod' ? (displayTitle(content) || cleanTitleForApi(rawName)) : rawName) || rawName || 'Unknown';
 
     if (this.elements.heroTitle) {
       this.elements.heroTitle.textContent = name;
@@ -1211,17 +1288,21 @@ class IPTVApp {
     if (this.elements.heroDescription) {
       this.elements.heroDescription.textContent = this.heroDescriptionText(content, type);
     }
+    this.renderHeroGenres([]);
 
-    // Set backdrop image
+    // Set backdrop image (portal art now; TMDB landscape backdrop crossfades in later)
     const imageUrl = type === 'vod'
       ? (content.screenshot_uri || content.logo || '')
       : (content.logo || '');
 
     if (this.elements.heroBackdrop) {
+      this.cancelHeroBackdropSwap();
+      this.elements.heroBackdrop.classList.remove('has-backdrop');
+      this.elements.heroBackdrop.classList.remove('is-swapping');
       if (imageUrl) {
         const proxyUrl = imageProxyService.getProxyUrl(imageUrl, { variant: 'backdrop' });
         this.elements.heroBackdrop.style.backgroundImage = `url('${proxyUrl}')`;
-        this.elements.heroBackdrop.style.opacity = '0.85';
+        this.elements.heroBackdrop.style.opacity = '';
       } else {
         this.elements.heroBackdrop.style.backgroundImage = '';
       }
@@ -1241,7 +1322,8 @@ class IPTVApp {
       }).then((ratingData) => {
         // A slower promise for a previous hero must not overwrite this one.
         if (!this.heroRenderGuard.isCurrent(renderToken)) return;
-        if (this.elements.heroMeta) {
+        // Once TMDB meta painted the structured line, the rating text must not replace it.
+        if (this.elements.heroMeta && this.heroMetaTokenFromTmdb !== renderToken) {
           this.elements.heroMeta.textContent = this.heroMetaText(content, ratingData);
         }
         if (this.elements.heroDescription) {
@@ -1249,10 +1331,12 @@ class IPTVApp {
         }
       }).catch(() => {
         if (!this.heroRenderGuard.isCurrent(renderToken)) return;
-        if (this.elements.heroMeta) {
+        if (this.elements.heroMeta && this.heroMetaTokenFromTmdb !== renderToken) {
           this.elements.heroMeta.textContent = this.heroMetaText(content);
         }
       });
+
+      this.loadHeroTitleMeta(content, renderToken);
     } else if (type === 'live') {
       if (this.elements.heroMeta) {
         this.elements.heroMeta.textContent = resolveLiveGenreLabel(content, store.getState().categories || []) || 'Live TV';
@@ -1267,6 +1351,104 @@ class IPTVApp {
       name,
       hasImage: !!imageUrl
     });
+  }
+
+  /**
+   * F1: TMDB title meta for the hero — landscape backdrop (crossfade), the
+   * structured meta line (year · runtime/seasons · ⭐ · certification + chips),
+   * genre pills and a better overview when the portal has none. Guarded by
+   * the hero render token so a slow response never paints over a newer hero.
+   */
+  loadHeroTitleMeta(content, renderToken) {
+    if (!content || content.id == null || content.id === '') return;
+    const parsed = parseDisplayTitle(content.name);
+    const kind = this.isSeriesHint(content) ? 'series' : 'auto';
+    apiService.fetchTitleMeta(content.id, {
+      title: content.name,
+      year: content.year,
+      kind,
+      category: content.category_name || content.category_title
+    }).then((meta) => {
+      if (!this.heroRenderGuard.isCurrent(renderToken)) return;
+      if (!meta || typeof meta !== 'object' || meta.found === false) return;
+
+      if (meta.backdrop) {
+        this.swapHeroBackdrop(meta.backdrop, renderToken);
+      }
+      this.renderHeroMetaLine({
+        year: meta.year || content.year,
+        runtime: meta.runtime != null ? meta.runtime : content.time,
+        numberOfSeasons: meta.numberOfSeasons,
+        rating: meta.voteAverage,
+        certification: meta.certification
+      }, [parsed.quality].filter(Boolean));
+      this.heroMetaTokenFromTmdb = renderToken;
+      this.renderHeroGenres(meta.genres);
+
+      const portalDescription = String(content.description || content.overview || '').trim();
+      if (!portalDescription && meta.overview && this.elements.heroDescription) {
+        this.elements.heroDescription.textContent = String(meta.overview);
+      }
+    }).catch((error) => {
+      logger.ui.debug('Hero title meta unavailable', { id: content.id, error: error && error.message });
+    });
+  }
+
+  /** Meta line as `.hero-meta-item` spans plus `.dm-chip` quality chips. */
+  renderHeroMetaLine(fields, chips = []) {
+    const meta = this.elements.heroMeta;
+    if (!meta) return;
+    const items = buildMetaLine(fields).map((text) => `<span class="hero-meta-item">${this.escapeHtml(text)}</span>`);
+    const chipHtml = (chips || []).filter(Boolean).map((text) => `<span class="dm-chip">${this.escapeHtml(text)}</span>`);
+    meta.innerHTML = [...items, ...chipHtml].join('');
+  }
+
+  /** Up to HERO_GENRE_LIMIT `.hero-genre` pills; empty list clears the container. */
+  renderHeroGenres(genres) {
+    const container = this.elements.heroGenres;
+    if (!container) return;
+    const list = (Array.isArray(genres) ? genres : []).map((genre) => String(genre || '').trim()).filter(Boolean);
+    container.innerHTML = list.slice(0, HERO_GENRE_LIMIT)
+      .map((genre) => `<span class="hero-genre">${this.escapeHtml(genre)}</span>`)
+      .join('');
+    container.hidden = list.length === 0;
+  }
+
+  cancelHeroBackdropSwap() {
+    if (this.heroBackdropSwapTimer) {
+      clearTimeout(this.heroBackdropSwapTimer);
+      this.heroBackdropSwapTimer = null;
+    }
+  }
+
+  /**
+   * Crossfade the hero backdrop to `url` (already a proxy URL from /meta):
+   * fade out over HERO_BACKDROP_SWAP_MS via `.is-swapping`, swap the image,
+   * fade back in with `.has-backdrop` (cover, centred at 20% from the top).
+   */
+  swapHeroBackdrop(url, renderToken) {
+    const backdrop = this.elements.heroBackdrop;
+    if (!backdrop || !url) return;
+    const src = String(url);
+    const finish = () => {
+      this.heroBackdropSwapTimer = null;
+      backdrop.classList.remove('is-swapping');
+      if (!this.heroRenderGuard.isCurrent(renderToken)) return;
+      backdrop.style.backgroundImage = `url('${src.replace(/'/g, '%27')}')`;
+      backdrop.classList.add('has-backdrop');
+    };
+    // Decode first so the fade-in never reveals a half-loaded image.
+    const image = new Image();
+    image.onload = () => {
+      if (!this.heroRenderGuard.isCurrent(renderToken)) return;
+      this.cancelHeroBackdropSwap();
+      backdrop.classList.add('is-swapping');
+      this.heroBackdropSwapTimer = setTimeout(finish, HERO_BACKDROP_SWAP_MS);
+    };
+    image.onerror = () => {
+      logger.ui.debug('Hero backdrop failed to load', { url: src });
+    };
+    image.src = src;
   }
 
   handleHeroPlay() {
@@ -1354,13 +1536,30 @@ class IPTVApp {
     this.elements.channelList.insertAdjacentHTML('beforeend', this.channelListItemsHtml(channels));
   }
 
-  contentCardPreviewHtml(item, type, genre = '') {
+  /** `⭐ 7.2` for a numeric tile rating (server-provided `item.rating`), else ''. */
+  previewRatingText(item) {
+    const raw = item && item.rating;
+    if (raw == null || raw === '' || raw === 'N/A' || raw === '--') return '';
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    return `⭐ ${value.toFixed(1)}`;
+  }
+
+  contentCardPreviewHtml(item, type, genre = '', { continueWatching = false } = {}) {
     const description = type === 'vod'
       ? (item.description || item.overview || '')
       : (item.description || '');
     const year = item.year || '';
-    const safeName = this.escapeHtml(item.name);
+    const safeName = this.escapeHtml(displayTitle(item) || item.name);
     const inList = this.isInMyList(item, type);
+    const rating = this.previewRatingText(item);
+    const metaParts = [year ? String(year) : '', genre, rating].filter(Boolean);
+    const removeHtml = continueWatching
+      ? `
+                    <button class="content-card-preview-btn remove" title="Remove from Continue Watching" aria-label="Remove ${safeName} from Continue Watching">
+                      <span>✕</span>
+                    </button>`
+      : '';
     return `
                 <div class="content-card-preview">
                   <div class="content-card-preview-actions">
@@ -1372,11 +1571,10 @@ class IPTVApp {
                     </button>
                     <button class="content-card-preview-btn more-info" title="More Info" aria-label="More info about ${safeName}">
                       <span>ℹ</span>
-                    </button>
+                    </button>${removeHtml}
                   </div>
                   <div class="content-card-preview-meta">
-                    ${year ? `<span>${year}</span>` : ''}
-                    ${genre ? `<span>•</span><span>${this.escapeHtml(genre)}</span>` : ''}
+                    ${metaParts.map((part) => `<span>${this.escapeHtml(part)}</span>`).join('<span>•</span>')}
                   </div>
                   ${description ? `<div class="content-card-preview-description">${this.escapeHtml(description.substring(0, 150))}${description.length > 150 ? '...' : ''}</div>` : ''}
                 </div>`;
@@ -1397,6 +1595,7 @@ class IPTVApp {
       const item = resolveItem();
       if (!item) return;
       if (btn.classList.contains('play')) {
+        // Hover ▶ keeps direct play (Netflix: the tile itself opens the sheet).
         if (type === 'vod') {
           await this.handleVodItemClick(item);
         } else {
@@ -1411,17 +1610,24 @@ class IPTVApp {
         btn.title = inList ? 'Remove from My List' : 'Add to My List';
       } else if (btn.classList.contains('more-info')) {
         this.openDetailOverlay(item, type);
+      } else if (btn.classList.contains('remove')) {
+        this.removeFromContinueWatching(item);
       }
       return;
     }
 
     const item = resolveItem();
     if (!item) return;
-    if (type === 'vod') {
-      await this.handleVodItemClick(item);
-    } else {
+    if (type !== 'vod') {
       this.playChannel(item);
+      return;
     }
+    // Season / episode tiles keep the legacy drill-down; a title opens the modal.
+    if (isSeasonItem(item) || isEpisodeItem(item) || DRILL_DOWN_VIEW_MODES.has(vodState.getViewMode())) {
+      await this.handleVodItemClick(item);
+      return;
+    }
+    this.openDetailOverlay(item, 'vod');
   }
 
   /** G5: episode tiles show a read-only check from the series' episode progress. */
@@ -1439,19 +1645,26 @@ class IPTVApp {
    * and Live TV rows. Modifier classes (`is-season` / `is-episode` /
    * `is-channel`) and chrome decisions come from resolveContentCardChrome.
    */
-  contentCardHtml(item, type, group = {}) {
+  contentCardHtml(item, type, group = {}, { eagerImages = true } = {}) {
     const chrome = resolveContentCardChrome(item, type);
-    const icon = type === 'vod' ? '🎬' : '📺';
     const imageUrl = type === 'vod'
       ? (item.screenshot_uri || item.logo || '')
       : (item.logo || '');
     const proxyUrl = imageUrl ? imageProxyService.getProxyUrl(imageUrl) : '';
-    const safeName = this.escapeHtml(item.name);
+    // Clean title (no `(English) (4K)` tags); quality survives as a chip.
+    const parsedTitle = parseDisplayTitle(item.name);
+    const cleanName = displayTitle(item) || String(item.name || '');
+    const safeName = this.escapeHtml(cleanName);
+    const chipsHtml = type === 'vod' && !chrome.className ? titleChipsHtml(parsedTitle, { showLanguage: false }) : '';
+    // First rows paint eagerly; everything below the fold is lazy.
+    const loading = type === 'live' ? 'lazy' : (eagerImages ? 'eager' : 'lazy');
     const imageHtml = proxyUrl
-      ? `<img src="${proxyUrl}" alt="${safeName}" loading="${type === 'live' ? 'lazy' : 'eager'}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">`
+      ? `<img src="${proxyUrl}" alt="${safeName}" loading="${loading}" decoding="async" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">`
       : '';
+    // Missing / broken poster → two-letter initials tile (same idea as live channels).
+    const initials = this.escapeHtml(channelInitials(cleanName));
 
-    const isContinueWatching = String(group.id || '') === 'continue-watching';
+    const isContinueWatching = String(group.id || '') === CONTINUE_WATCHING_ROW_ID;
     const progressPct = Number(item.progressPct);
     // G6: progress bar sits right after the poster image. The placeholder in
     // between is display:none while the img shows (and the img is display:none
@@ -1465,7 +1678,10 @@ class IPTVApp {
     const meta = isContinueWatching
       ? formatContinueWatchingMeta(item)
       : (type === 'vod' ? formatTileMeta(item, group) : '');
-    const metaHtml = meta ? `<div class="content-card-meta">${this.escapeHtml(meta)}</div>` : '';
+    // Quality chips lead the second line so the title line stays clean.
+    const metaHtml = (meta || chipsHtml)
+      ? `<div class="content-card-meta">${chipsHtml}${meta ? `<span class="content-card-meta-text">${this.escapeHtml(meta)}</span>` : ''}</div>`
+      : '';
 
     const genre = type === 'vod'
       ? formatCategoryRowTitle(item.category_name || '')
@@ -1487,7 +1703,7 @@ class IPTVApp {
     return `<div class="${cardClass}" data-id="${this.escapeHtml(String(item.id))}">
               <div class="content-card-inner">
                 ${imageHtml}
-                <div class="content-card-placeholder" style="${proxyUrl ? 'display:none;' : ''}">${icon}</div>
+                <div class="content-card-placeholder content-card-fallback" aria-hidden="true" style="${proxyUrl ? 'display:none;' : ''}">${initials}</div>
                 ${progressHtml}
                 ${seriesBadgeHtml}
                 ${watchedHtml}
@@ -1496,9 +1712,21 @@ class IPTVApp {
                   <div class="content-card-name">${safeName}</div>
                   ${metaHtml}
                 </div>
-                ${chrome.preview ? this.contentCardPreviewHtml(item, type, genre) : ''}
+                ${chrome.preview ? this.contentCardPreviewHtml(item, type, genre, { continueWatching: isContinueWatching }) : ''}
               </div>
             </div>`;
+  }
+
+  /** True when any visible tile of the group renders a second (meta) line. */
+  groupHasTileMeta(group, type) {
+    if (type !== 'vod' || !group || !Array.isArray(group.items)) return false;
+    const isContinueWatching = String(group.id || '') === CONTINUE_WATCHING_ROW_ID;
+    return group.items.slice(0, VOD_ROW_VISIBLE_LIMIT).some((item) => {
+      if (!item) return false;
+      if (isContinueWatching) return Boolean(formatContinueWatchingMeta(item));
+      if (formatTileMeta(item, group)) return true;
+      return Boolean(parseDisplayTitle(item.name).quality);
+    });
   }
 
   skeletonCardsHtml(count = HOME_SKELETON_CARD_COUNT) {
@@ -1513,15 +1741,22 @@ class IPTVApp {
    * reconciliation attributes used by syncHomeRows; a `pending` group renders
    * its title over skeleton cards until its page 1 lands (G1).
    */
-  contentRowHtml(group, type, { home = false } = {}) {
+  contentRowHtml(group, type, { home = false, rowIndex = null } = {}) {
     const rowId = String(group.id == null ? '' : group.id);
     const safeRowId = this.escapeHtml(rowId);
     const titleText = formatCategoryRowTitle(group.title) || group.title || '';
     const seeAllHtml = type === 'vod' && shouldShowVodSeeAll(group.id)
       ? `<button type="button" class="see-all-btn" data-category-id="${safeRowId}">See all</button>`
       : '';
+    // F1: extra row classes (Top 10 → `is-top10`, plus `has-meta` when the
+    // tiles carry a second line so the numeral aligns with the poster edge).
+    const rowClasses = ['content-row'];
+    if (group.pending) rowClasses.push('is-pending');
+    if (group.rowClass) rowClasses.push(String(group.rowClass));
+    if (group.rowClass === 'is-top10' && this.groupHasTileMeta(group, type)) rowClasses.push('has-meta');
+    const eagerImages = rowIndex == null || rowIndex < EAGER_IMAGE_ROW_COUNT;
     const attrs = [
-      `class="content-row${group.pending ? ' is-pending' : ''}"`,
+      `class="${rowClasses.join(' ')}"`,
       `data-row-id="${safeRowId}"`,
       `data-row-type="${type}"`,
       home ? 'data-home-row="1"' : '',
@@ -1534,7 +1769,7 @@ class IPTVApp {
       return `<div ${attrs}>${titleHtml}${this.skeletonCardsHtml()}</div>`;
     }
 
-    const slidesHtml = this.rowSlidesHtml(group, type);
+    const slidesHtml = this.rowSlidesHtml(group, type, null, { eagerImages });
     const swiperClass = `swiper-${type}-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
     return `<div ${attrs}>
@@ -1553,11 +1788,17 @@ class IPTVApp {
    * Slides for one row. Live genre rows show every channel loaded so far
    * (paged in by G8); VOD rows keep the 20-tile cap.
    */
-  rowSlidesHtml(group, type, items = null) {
+  rowSlidesHtml(group, type, items = null, { eagerImages = true } = {}) {
     const source = Array.isArray(items) ? items : (Array.isArray(group.items) ? group.items : []);
     const visible = type === 'live' ? source : source.slice(0, VOD_ROW_VISIBLE_LIMIT);
+    const top10 = group.rowClass === 'is-top10';
     return visible
-      .map((item) => `<div class="swiper-slide">${this.contentCardHtml(item, type, group)}</div>`)
+      .map((item) => {
+        // Top 10: the rank numeral is the slide's first child, outside the card
+        // (the card's hover scale must not move it; .content-card-inner clips).
+        const badge = top10 ? rankBadgeHtml(item.rank) : '';
+        return `<div class="swiper-slide">${badge}${this.contentCardHtml(item, type, group, { eagerImages })}</div>`;
+      })
       .join('');
   }
 
@@ -1606,7 +1847,7 @@ class IPTVApp {
 
     const rowsHtml = toVodGroupList(data)
       .filter((group) => group && Array.isArray(group.items) && group.items.length > 0)
-      .map((group) => this.contentRowHtml(group, type))
+      .map((group, rowIndex) => this.contentRowHtml(group, type, { rowIndex }))
       .join('');
 
     swiperManager.destroyAll();
@@ -1656,8 +1897,8 @@ class IPTVApp {
             ${type === 'vod' ? this.renderWatchedBadge(item) : ''}
             ${ratingBadgeHtml}
             <div class="content-card-info">
-              <div class="content-card-name">${this.escapeHtml(item.name)}</div>
-              <div class="content-card-meta">${category.title}</div>
+              <div class="content-card-name">${this.escapeHtml(displayTitle(item) || item.name)}</div>
+              <div class="content-card-meta">${titleChipsHtml(parseDisplayTitle(item.name), { showLanguage: false })}<span class="content-card-meta-text">${this.escapeHtml(category.title)}</span></div>
             </div>
             ${this.contentCardPreviewHtml(item, type, genre)}
           </div>
@@ -1888,8 +2129,11 @@ class IPTVApp {
     }
   }
 
-  async handleVodItemClick(item) {
+  async handleVodItemClick(item, options) {
     if (!item) return;
+    // Plain object param (no destructuring): source-level unit tests slice
+    // this method starting at its first opening brace.
+    const playOptions = options && options.startFromBeginning === true ? { startFromBeginning: true } : {};
 
     // Rec rows carry slim {id,name,rating} records without series-knowledge
     // fields — hydrate from cache (memory → localStorage, no portal call) so
@@ -1926,7 +2170,7 @@ class IPTVApp {
     // play directly. Series and may-be-series keep the probe path below.
     if (resolveTitleRoute(item, vodState) === 'play-movie') {
       try {
-        await this.playVod(item, { throwOnFailure: true });
+        await this.playVod(item, { ...playOptions, throwOnFailure: true });
         vodState.rememberSeriesProbe(item.id, false);
       } catch (playError) {
         // Possibly a series in a movie-classified category — probe once.
@@ -1966,7 +2210,7 @@ class IPTVApp {
           name: item.name
         });
         try {
-          await this.playVod(item);
+          await this.playVod(item, playOptions);
         } catch (playError) {
           logger.ui.error('Failed to play movie', {
             item: item.name,
@@ -2303,7 +2547,12 @@ class IPTVApp {
     try {
       await this.videoPlayer.loadSource(this.elements.videoPlayerOverlay, streamUrl);
       await this.startVideoPlayback({ title: movie.name || 'Movie' });
-      this.restorePlaybackPosition();
+      if (options.startFromBeginning === true) {
+        // Detail-modal "Play" on a finished title: start over, keep the record.
+        this.pendingResumePosition = null;
+      } else {
+        this.restorePlaybackPosition();
+      }
 
       logger.ui.info('VOD playback started', {
         movie: movie.name
@@ -3167,10 +3416,21 @@ class IPTVApp {
   }
 
   // Tab switching
+  /** Netflix: every tab change starts at the top of the page (before painting). */
+  scrollToTop() {
+    try {
+      window.scrollTo({ top: 0, left: 0 });
+    } catch (error) {
+      // Chrome 56 (TVIP legacy) requires the two-argument form.
+      window.scrollTo(0, 0);
+    }
+  }
+
   handleTabSwitch(tab) {
     logger.ui.info('Tab switched', { tab });
 
     this.currentTab = tab;
+    this.scrollToTop();
 
     this.elements.tabButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -3456,6 +3716,7 @@ class IPTVApp {
       });
     }
 
+    this.scrollToTop();
     this.loadVodHomeRows(this.currentBrowseFilter).catch((error) => {
       logger.ui.error('Failed to load browse tab', {
         category,
@@ -3466,7 +3727,21 @@ class IPTVApp {
   }
 
   isSeriesCategory(item) {
-    return classifyVodCategory(item?.category_name || '') === 'series';
+    return classifyVodCategory(item?.category_name || item?.category_title || '') === 'series';
+  }
+
+  /**
+   * F1: is this title probably a series? Category (`ENGLISH | SERIES`),
+   * explicit portal flag / rec `kind`, or a remembered `/seasons` probe.
+   * Drives the detail modal's eager seasons load.
+   */
+  isSeriesHint(item) {
+    if (!item) return false;
+    if (item.id != null && vodState.isKnownSeries(item.id)) return true;
+    if (item.id != null && vodState.isKnownMovie(item.id)) return false;
+    if (isSeriesFlag(item.is_series)) return true;
+    if (String(item.kind || '').toLowerCase() === 'series') return true;
+    return this.isSeriesCategory(item);
   }
 
   findRenderedItem(id, type) {
@@ -3562,24 +3837,32 @@ class IPTVApp {
     });
   }
 
-  toggleWatched(item, type = 'vod') {
+  toggleWatched(item, type = 'vod', options) {
     if (!item || item.id == null) return false;
+    const toast = !options || options.toast !== false;
+    let watched;
     if (this.isTitleWatched(item)) {
       storageService.removeFromWatchHistory(item.id);
       storageService.setWatchedOverride(item.id, 'unwatched');
       apiService.removeWatchEvents([item.id]).catch((error) => {
         logger.warn('Failed to remove watch event', { error: error.message });
       });
-      this.refreshWatchedBadges();
-      return false;
+      watched = false;
+    } else {
+      storageService.setWatchedOverride(item.id, 'watched');
+      this.recordWatchHistory(item, type, {
+        kind: this.isSeriesCategory(item) ? 'series' : 'movie',
+        source: 'manual'
+      });
+      watched = true;
     }
-    storageService.setWatchedOverride(item.id, 'watched');
-    this.recordWatchHistory(item, type, {
-      kind: this.isSeriesCategory(item) ? 'series' : 'movie',
-      source: 'manual'
-    });
     this.refreshWatchedBadges();
-    return true;
+    if (toast) {
+      showToast(watched ? 'Marked as watched' : 'Marked as unwatched', { type: 'success' });
+      // Toggled from a tile while the sheet is open → keep its ✓ in sync.
+      if (this.detailModal && this.detailModal.isOpen()) this.detailModal.refreshListState();
+    }
+    return watched;
   }
 
   refreshWatchedBadges() {
@@ -3714,8 +3997,9 @@ class IPTVApp {
     return storageService.isInMyList(item.id, type);
   }
 
-  toggleMyList(item, type) {
+  toggleMyList(item, type, options) {
     if (!item) return false;
+    const toast = !options || options.toast !== false;
     let added = false;
     if (this.isInMyList(item, type)) {
       storageService.removeFromMyList(item.id, type);
@@ -3738,6 +4022,11 @@ class IPTVApp {
       added = true;
     }
     this.refreshMyListAfterToggle();
+    if (toast) {
+      showToast(added ? 'Added to My List' : 'Removed from My List', { type: 'success' });
+      // Toggled from a tile while the sheet is open → keep its + / ✓ in sync.
+      if (this.detailModal && this.detailModal.isOpen()) this.detailModal.refreshListState();
+    }
     return added;
   }
 
@@ -3760,9 +4049,23 @@ class IPTVApp {
     if (this.elements.statusText) {
       this.elements.statusText.textContent = view.statusText;
     }
-    if (view.items[0]) {
-      this.updateHeroBanner(view.items[0], 'vod');
+    if (!view.items || view.items.length === 0) {
+      // Netflix: an empty list is just the message — no stale hero above it.
+      this.setHeroVisible(false);
+      this.currentContentGroups = {};
+      swiperManager.destroyAll();
+      if (this.elements.contentRows) {
+        this.elements.contentRows.innerHTML = `
+          <div class="content-section">
+            <div class="empty-state my-list-empty">
+              <p>Your list is empty. Add titles with + to find them here.</p>
+            </div>
+          </div>`;
+      }
+      return;
     }
+    this.setHeroVisible(true);
+    this.updateHeroBanner(view.items[0], 'vod');
     this.renderContentRows(view.groups, 'vod');
     setTimeout(() => swiperManager.initializeSwipers(), 100);
   }
@@ -3788,118 +4091,112 @@ class IPTVApp {
     setTimeout(() => swiperManager.initializeSwipers(), 100);
   }
 
-  formatDetailMeta(item, type, ratingData = null) {
-    const year = item?.year || '';
-    const genre = type === 'vod'
-      ? (item?.category_name || '')
-      : (item?.category_name || item?.tv_genre_id || 'Live TV');
-    const rating = ratingData?.rating && ratingData.rating !== 'N/A'
-      ? ratingData.rating
-      : '';
-    return [year, genre, rating].filter(Boolean).join(' • ');
+  /**
+   * Full portal record for a slim item (rec rows, `similar[]`, playback
+   * catalog snapshots) from the in-memory / localStorage VOD caches — no
+   * portal call. The clicked item's own fields win.
+   */
+  hydrateVodItem(item) {
+    if (!item || item.id == null || item.id === '') return item;
+    const cached = vodState.findCachedMovieById(item.id)
+      || storageService.findCachedVodMovieById(item.id);
+    return cached ? hydrateTitleItem(item, cached) : item;
   }
 
-  renderDetailCast(item) {
-    const el = this.elements.detailCast;
-    if (!el) return;
-
-    const parts = [];
-    if (item?.director) {
-      parts.push(`Director: ${item.director}`);
-    }
-    if (item?.actors) {
-      parts.push(`Cast: ${item.actors}`);
-    }
-
-    if (parts.length === 0) {
-      el.hidden = true;
-      el.textContent = '';
+  /**
+   * More Info / tile click / search result → Netflix-style detail modal.
+   * Kept under its historical name so every existing call site works. Live
+   * channels have no sheet: they play directly.
+   */
+  openDetailOverlay(item, type = 'vod') {
+    if (!item) return;
+    if (type === 'live') {
+      this.playChannel(item);
       return;
     }
-
-    el.hidden = false;
-    el.textContent = parts.join('  •  ');
-  }
-
-  openDetailOverlay(item, type) {
-    if (!item || !this.elements.detailOverlay) return;
-
-    this.currentDetailItem = item;
-    this.currentDetailType = type;
-
-    const name = item.name || 'Unknown';
-    const description = type === 'live'
-      ? (item.description || `Watch ${name} live now`)
-      : (item.description || item.overview || `Watch ${name} now`);
-
-    if (this.elements.detailTitle) {
-      this.elements.detailTitle.textContent = name;
+    if (!this.detailModal) {
+      // Modal root missing (e.g. remote page) — fall back to direct play.
+      void this.handleVodItemClick(item);
+      return;
     }
-    if (this.elements.detailDescription) {
-      this.elements.detailDescription.textContent = description;
-    }
-    if (this.elements.detailMeta) {
-      this.elements.detailMeta.textContent = this.formatDetailMeta(item, type);
-    }
-    this.renderDetailCast(item);
-
-    const imageUrl = type === 'vod'
-      ? (item.screenshot_uri || item.logo || '')
-      : (item.logo || '');
-    if (this.elements.detailBackdrop) {
-      this.elements.detailBackdrop.style.backgroundImage = imageUrl
-        ? `url('${imageProxyService.getProxyUrl(imageUrl, { variant: 'backdrop' })}')`
-        : '';
-    }
-
-    if (this.elements.detailListBtn) {
-      const inList = this.isInMyList(item, type);
-      this.elements.detailListBtn.innerHTML = `<span class="hero-btn-icon">${inList ? '✓' : '+'}</span> My List`;
-    }
-
-    this.elements.detailOverlay.hidden = false;
-    document.body.style.overflow = 'hidden';
-
-    if (type === 'vod' && item.id) {
-      ratingService.fetchRating(item.id, {
-        title: item.name,
-        year: item.year,
-        category: item.category_name,
-        item,
-        categories: store.getState().vodCategories || []
-      }).then((ratingData) => {
-        if (this.currentDetailItem !== item || !this.elements.detailMeta) return;
-        this.elements.detailMeta.textContent = this.formatDetailMeta(item, type, ratingData);
-      }).catch(() => {});
-    }
+    const full = this.hydrateVodItem(item);
+    logger.ui.info('Opening detail modal', { id: full.id, name: full.name });
+    // `auto`: the modal loads seasons eagerly on our hint, else when TMDB says series.
+    this.detailModal.open(full, { type: 'vod', kind: 'auto' });
   }
 
   closeDetailOverlay() {
-    if (!this.elements.detailOverlay) return;
-    this.elements.detailOverlay.hidden = true;
-    this.currentDetailItem = null;
-    this.currentDetailType = null;
-    if (!this.elements.videoOverlay?.classList.contains('active') && !this.elements.searchOverlay?.classList.contains('active')) {
+    if (this.detailModal) this.detailModal.close();
+  }
+
+  /**
+   * F2 router hook: open any title by record (`similar[]` tiles, deep links).
+   * `similar` tiles carry `category_title` and a raw portal `screenshot_uri`;
+   * the modal proxies the poster itself.
+   */
+  openTitle(item) {
+    if (!item || item.id == null || item.id === '') return;
+    const normalised = {
+      ...item,
+      type: 'vod',
+      category_name: item.category_name || item.category_title || ''
+    };
+    this.openDetailOverlay(normalised, 'vod');
+  }
+
+  /** Modal closed (✕ / backdrop / Esc / programmatic). Hook for the F2 router. */
+  handleDetailModalClosed() {
+    // The module drops body.dm-open itself; only clear our own inline lock
+    // when no other overlay still needs it.
+    const playerOpen = Boolean(this.elements.videoOverlay?.classList.contains('active'));
+    const searchOpen = Boolean(this.elements.searchOverlay?.classList.contains('active'));
+    if (!playerOpen && !searchOpen) {
       document.body.style.overflow = '';
     }
   }
 
-  handleDetailPlay() {
-    const item = this.currentDetailItem;
-    const type = this.currentDetailType;
-    this.closeDetailOverlay();
-    if (!item) return;
-    if (type === 'vod') {
-      this.handleVodItemClick(item);
-    } else {
-      this.playChannel(item);
-    }
+  /**
+   * Leaving a seasons/episodes drill-down for another title's playback: the
+   * drill-down DOM would no longer match state, so reset to the rows view
+   * (closeVideoOverlay → refreshVodHomeAfterPlayback repaints Home).
+   */
+  resetDrillDownForPlayback(seriesId) {
+    if (!DRILL_DOWN_VIEW_MODES.has(vodState.getViewMode())) return;
+    const current = vodState.getCurrentSeries();
+    if (current && seriesId != null && String(current.id) === String(seriesId)) return;
+    vodState.goBackToMovies();
   }
 
-  handleDetailListToggle() {
-    if (!this.currentDetailItem) return;
-    this.toggleMyList(this.currentDetailItem, this.currentDetailType);
-    this.openDetailOverlay(this.currentDetailItem, this.currentDetailType);
+  /** Modal ▶ on a movie (or a series whose seasons never loaded). */
+  playVodFromDetail(item, { resume = true } = {}) {
+    if (!item) return;
+    this.detailModal?.close();
+    this.resetDrillDownForPlayback(null);
+    // "Play" on a finished title starts over; "Resume" keeps the saved position.
+    void this.handleVodItemClick(item, { startFromBeginning: !resume });
+  }
+
+  /**
+   * Modal ▶ / episode row. Sets exactly what `playEpisode`,
+   * `rememberEpisodePlayback` and `resolveNextEpisodeTarget` read — current
+   * series + season, `vodSeasons` and the season episode cache — so Next
+   * episode works without the seasons/episodes drill-down.
+   */
+  async playEpisodeFromDetail(series, season, episode, { resume = false } = {}) {
+    if (!series || !season || !episode) return;
+    this.detailModal?.close();
+    this.resetDrillDownForPlayback(series.id);
+
+    const seasons = this.detailSeasonsBySeries[String(series.id)]
+      || store.getState().vodSeasons
+      || [];
+    const episodes = this.getCachedSeasonEpisodes(season);
+    if (Array.isArray(episodes) && episodes.length) {
+      this.cacheSeasonEpisodes(season.id, episodes);
+    }
+    vodState.setSeriesContext(series, season, { seasons, episodes });
+
+    await this.playEpisode(series, season, episode, { startFromBeginning: !resume });
   }
 
   applyRefreshedVodCategory(category, movies, loadId, sortby = 'added') {
@@ -4182,9 +4479,11 @@ class IPTVApp {
     const rowsById = new Map(existingRows.map((row) => [row.id, row.el]));
     const plan = planHomeRowSync(existingRows, ordered);
 
+    // Above-the-fold rows load posters eagerly; the rest lazy (F1 tiles).
+    const rowIndexOf = (group) => ordered.indexOf(group);
     const buildRow = (group) => {
       const template = document.createElement('template');
-      template.innerHTML = this.contentRowHtml(group, 'vod', { home: true }).trim();
+      template.innerHTML = this.contentRowHtml(group, 'vod', { home: true, rowIndex: rowIndexOf(group) }).trim();
       return template.content.firstElementChild;
     };
     const homeRowAt = (index) => container.querySelectorAll(':scope > .content-row[data-home-row]')[index] || null;
@@ -4212,8 +4511,14 @@ class IPTVApp {
         const group = groupsById[id];
         const wrapper = row && row.querySelector('.swiper-wrapper');
         if (!row || !group || !wrapper) return;
-        wrapper.innerHTML = this.rowSlidesHtml(group, 'vod');
+        const eagerImages = rowIndexOf(group) < EAGER_IMAGE_ROW_COUNT;
+        wrapper.innerHTML = this.rowSlidesHtml(group, 'vod', null, { eagerImages });
         row.dataset.rowSig = homeRowSignature(group);
+        // Top 10 / meta-line classes may change when a row's items change.
+        const rowClassTokens = ['is-top10', 'has-meta'];
+        rowClassTokens.forEach((token) => row.classList.remove(token));
+        if (group.rowClass) row.classList.add(group.rowClass);
+        if (group.rowClass === 'is-top10' && this.groupHasTileMeta(group, 'vod')) row.classList.add('has-meta');
         const title = row.querySelector('.content-row-title');
         const fresh = buildRow(group);
         const freshTitle = fresh && fresh.querySelector('.content-row-title');
@@ -4292,6 +4597,76 @@ class IPTVApp {
     return null;
   }
 
+  /**
+   * F1: Netflix "Top 10 today" from the portal Most Watched ranking — first
+   * ten titles with a `rank`, rendered by contentRowHtml/rowSlidesHtml with
+   * the `is-top10` row class and a numeral badge per slide.
+   */
+  toTop10Row(mostWatchedRow) {
+    if (!mostWatchedRow || !Array.isArray(mostWatchedRow.items) || mostWatchedRow.items.length === 0) return null;
+    return {
+      ...mostWatchedRow,
+      title: 'Top 10 today',
+      items: top10RowItems(mostWatchedRow.items),
+      rowClass: 'is-top10'
+    };
+  }
+
+  /** Inputs for buildContinueWatchingRow: playback catalog + in-progress positions + poster backfill. */
+  continueWatchingRowOptions() {
+    return {
+      items: storageService.getPlaybackCatalogItems(),
+      history: storageService.getWatchHistory(),
+      getPosition: (id, type) => storageService.getPlaybackPosition(id, type),
+      getEpisodeProgress: (id) => storageService.getEpisodeProgressMap(id),
+      // B2: backfill posters missing from old playback-catalog records.
+      resolvePoster: (entry) => this.resolveContinueWatchingPoster(entry),
+      onPosterResolved: (id, poster) => storageService.rememberPlaybackCatalog(
+        { id, ...poster },
+        { touchTimestamp: false }
+      )
+    };
+  }
+
+  /** Re-derive the Continue Watching row and patch it into the Home model in place. */
+  syncContinueWatchingRow() {
+    const model = this.homeRows;
+    if (!model || model.loadId !== this.homeLoadId || model.filter !== 'all') return;
+    const row = buildContinueWatchingRow(this.continueWatchingRowOptions());
+    if (row) {
+      model.groups[CONTINUE_WATCHING_ROW_ID] = row;
+    } else {
+      delete model.groups[CONTINUE_WATCHING_ROW_ID];
+    }
+    this.syncHomeRows();
+  }
+
+  /**
+   * F1: Continue Watching tile ✕ — forget the resume state (movie position +
+   * every episode progress entry) and drop the tile; Undo restores both.
+   */
+  removeFromContinueWatching(item) {
+    if (!item || item.id == null || item.id === '') return;
+    const type = item.type || 'vod';
+    const snapshot = storageService.getPlaybackSnapshot(item.id, type);
+    if (!storageService.clearPlaybackPosition(item.id, type)) {
+      this.showError('Could not remove from Continue Watching');
+      return;
+    }
+    logger.ui.info('Removed from Continue Watching', { id: item.id, name: item.name });
+    this.syncContinueWatchingRow();
+    this.hideMiniPlayer();
+    showToast('Removed from Continue Watching', {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          storageService.restorePlaybackSnapshot(snapshot);
+          this.syncContinueWatchingRow();
+        }
+      }
+    });
+  }
+
   async loadVodHomeRows(filter = 'all') {
     const loadId = (this.homeLoadId += 1);
     this.homeRowsReadyLoadId = 0;
@@ -4355,18 +4730,7 @@ class IPTVApp {
         });
       }
       if (CONFIG.FEATURES.ENABLE_WATCH_HISTORY) {
-        const continueRow = buildContinueWatchingRow({
-          items: storageService.getPlaybackCatalogItems(),
-          history: storageService.getWatchHistory(),
-          getPosition: (id, type) => storageService.getPlaybackPosition(id, type),
-          getEpisodeProgress: (id) => storageService.getEpisodeProgressMap(id),
-          // B2: backfill posters missing from old playback-catalog records.
-          resolvePoster: (entry) => this.resolveContinueWatchingPoster(entry),
-          onPosterResolved: (id, poster) => storageService.rememberPlaybackCatalog(
-            { id, ...poster },
-            { touchTimestamp: false }
-          )
-        });
+        const continueRow = buildContinueWatchingRow(this.continueWatchingRowOptions());
         if (continueRow) {
           model.groups['continue-watching'] = continueRow;
         }
@@ -4385,7 +4749,7 @@ class IPTVApp {
       }
       if (CONFIG.FEATURES.ENABLE_MOST_WATCHED !== false) {
         mostWatchedPromise = apiService.fetchMostWatched(1)
-          .then((data) => buildMostWatchedRow(data.movies || [], categories))
+          .then((data) => this.toTop10Row(buildMostWatchedRow(data.movies || [], categories)))
           .catch((err) => {
             logger.warn('Failed to load most watched', { error: err.message });
             return null;
@@ -4592,7 +4956,7 @@ class IPTVApp {
 
     const action = resolveKeyboardShortcut(event, {
       playerOpen: Boolean(this.elements.videoOverlay?.classList.contains('active')),
-      detailOpen: Boolean(this.elements.detailOverlay && !this.elements.detailOverlay.hidden),
+      detailOpen: Boolean(this.detailModal && this.detailModal.isOpen()),
       searchOpen: Boolean(this.elements.searchOverlay?.classList.contains('active')),
       sidebarOpen: Boolean(this.elements.sidebar?.classList.contains('open')),
       isLive: this.isLivePlayback(),
@@ -4697,7 +5061,8 @@ class IPTVApp {
 
   showError(message) {
     logger.ui.error('Showing error message', { message });
-    alert(message); // Simple error display for now
+    // F1: non-blocking toast instead of window.alert (Netflix never modal-blocks on errors).
+    showToast(message, { type: 'error', duration: 6000 });
   }
 
   updatePlaybackModeState(mode, details = {}) {
@@ -4866,9 +5231,13 @@ class IPTVApp {
           badge.classList.add('loading');
 
           try {
-            const title = card.querySelector('.content-card-name, .search-result-name')?.textContent || '';
             const item = this.resolveVodItem(vodId)
               || (this.lastSearchResults || []).find((row) => String(row.id) === String(vodId));
+            // Tiles now show the cleaned display title; the rating lookup
+            // wants the raw portal name (cleanTitleForApi runs server-side).
+            const title = (item && item.name)
+              || card.querySelector('.content-card-name, .search-result-name')?.textContent
+              || '';
             const categories = store.getState().vodCategories || [];
             if (isCamVodItem(item, categories) || isSeasonItem(item) || isEpisodeItem(item)) {
               badge.classList.remove('loading');

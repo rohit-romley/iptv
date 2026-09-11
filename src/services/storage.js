@@ -472,6 +472,64 @@ class StorageService {
     }
   }
 
+  /**
+   * Continue Watching "✕": drop one title's resume state — the movie
+   * position (`<type>_<id>`) and every episode progress entry for that
+   * series id. The playback-catalog snapshot stays (harmless without progress).
+   */
+  clearPlaybackPosition(id, type = 'vod') {
+    if (id == null || id === '') return false;
+    try {
+      const positions = this.getAllPlaybackPositions();
+      delete positions[`${type || 'vod'}_${id}`];
+      localStorage.setItem(STORAGE_KEYS.PLAYBACK_POSITIONS, JSON.stringify(positions));
+
+      const episodes = this.getAllEpisodeProgress();
+      if (episodes[String(id)]) {
+        delete episodes[String(id)];
+        localStorage.setItem(STORAGE_KEYS.EPISODE_PROGRESS, JSON.stringify(episodes));
+      }
+      logger.info('Playback position cleared', { id, type }, 'GENERAL');
+      return true;
+    } catch (error) {
+      logger.error('Failed to clear playback position', { id, type, error: error.message }, 'GENERAL');
+      return false;
+    }
+  }
+
+  /** Snapshot for Undo after clearPlaybackPosition. */
+  getPlaybackSnapshot(id, type = 'vod') {
+    if (id == null || id === '') return null;
+    const episodes = this.getEpisodeProgressMap(id);
+    return {
+      id,
+      type: type || 'vod',
+      position: this.getPlaybackPosition(id, type || 'vod'),
+      episodeProgress: Object.keys(episodes).length ? { ...episodes } : null
+    };
+  }
+
+  /** Restore a getPlaybackSnapshot() result verbatim (timestamps preserved). */
+  restorePlaybackSnapshot(snapshot) {
+    if (!snapshot || snapshot.id == null || snapshot.id === '') return false;
+    try {
+      if (snapshot.position) {
+        const positions = this.getAllPlaybackPositions();
+        positions[`${snapshot.type || 'vod'}_${snapshot.id}`] = snapshot.position;
+        localStorage.setItem(STORAGE_KEYS.PLAYBACK_POSITIONS, JSON.stringify(positions));
+      }
+      if (snapshot.episodeProgress) {
+        const episodes = this.getAllEpisodeProgress();
+        episodes[String(snapshot.id)] = { ...snapshot.episodeProgress };
+        localStorage.setItem(STORAGE_KEYS.EPISODE_PROGRESS, JSON.stringify(episodes));
+      }
+      return true;
+    } catch (error) {
+      logger.error('Failed to restore playback snapshot', { id: snapshot.id, error: error.message }, 'GENERAL');
+      return false;
+    }
+  }
+
   clearPlaybackPositions() {
     try {
       localStorage.removeItem(STORAGE_KEYS.PLAYBACK_POSITIONS);

@@ -81,6 +81,7 @@
                 <div class="hero-content">
                     <h1 class="hero-title" id="hero-title">Welcome</h1>
                     <div class="hero-meta" id="hero-meta"></div>
+                    <div class="hero-genres" id="hero-genres"></div>
                     <p class="hero-description" id="hero-description">Select a channel to start watching</p>
                     <div class="hero-actions">
                         <button class="hero-btn hero-play-btn" id="hero-play-btn">
@@ -185,30 +186,8 @@
         </div>
     </div>
 
-    <!-- Detail overlay (More Info) -->
-    <div class="detail-overlay" id="detail-overlay" hidden>
-        <div class="detail-overlay-backdrop" id="detail-overlay-backdrop"></div>
-        <div class="detail-overlay-panel" role="dialog" aria-modal="true" aria-labelledby="detail-title">
-            <button class="detail-overlay-close" id="detail-overlay-close" aria-label="Close details">✕</button>
-            <div class="detail-overlay-hero">
-                <div class="detail-overlay-backdrop-image" id="detail-backdrop"></div>
-                <div class="detail-overlay-hero-content">
-                    <h2 class="detail-overlay-title" id="detail-title"></h2>
-                    <div class="detail-overlay-meta" id="detail-meta"></div>
-                    <div class="detail-overlay-cast" id="detail-cast" hidden></div>
-                    <p class="detail-overlay-description" id="detail-description"></p>
-                    <div class="detail-overlay-actions">
-                        <button class="hero-btn hero-play-btn" id="detail-play-btn">
-                            <span class="hero-btn-icon">▶</span> Play
-                        </button>
-                        <button class="hero-btn hero-info-btn" id="detail-list-btn">
-                            <span class="hero-btn-icon">+</span> My List
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+    <!-- Detail modal root (More Info) — markup is owned by src/ui/detail-modal.js -->
+    <div class="detail-overlay" id="detail-overlay" hidden></div>
 
     <!-- Search Overlay -->
     <div class="search-overlay" id="search-overlay">

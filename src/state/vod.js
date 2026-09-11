@@ -586,10 +586,17 @@ class VodState {
     return filtered;
   }
 
-  async loadSeasons(series) {
+  /**
+   * Fetch a series' seasons. Legacy drill-down callers flip `viewMode` to
+   * 'seasons'; `{ silent: true }` (detail modal) only fetches + sorts and
+   * leaves viewMode / current series / store rows untouched.
+   */
+  async loadSeasons(series, options = {}) {
+    const silent = options.silent === true;
     logger.state.info('Loading seasons for series', {
       seriesId: series.id,
-      seriesName: series.name
+      seriesName: series.name,
+      silent
     });
 
     try {
@@ -597,9 +604,11 @@ class VodState {
       // G5: S1-first ascending by numeric season_number.
       const seasons = sortSeasonsAscending(data.seasons || []);
 
+      this.rememberSeriesProbe(series.id, true);
+      if (silent) return seasons;
+
       this.currentSeries = series;
       this.viewMode = 'seasons';
-      this.rememberSeriesProbe(series.id, true);
 
       store.setState({
         vodSeasons: seasons,
@@ -637,21 +646,30 @@ class VodState {
     }
   }
 
-  async loadEpisodes(season) {
-    if (!this.currentSeries) {
+  /**
+   * Fetch one season's episodes. `{ silent: true, series }` (detail modal)
+   * fetches for the given series without touching viewMode / current season.
+   */
+  async loadEpisodes(season, options = {}) {
+    const silent = options.silent === true;
+    const series = options.series || this.currentSeries;
+    if (!series) {
       throw new Error('No current series set');
     }
 
     logger.state.info('Loading episodes for season', {
-      seriesId: this.currentSeries.id,
+      seriesId: series.id,
       seasonId: season.id,
-      seasonName: season.name
+      seasonName: season.name,
+      silent
     });
 
     try {
-      const data = await apiService.fetchEpisodes(this.currentSeries.id, season.id);
+      const data = await apiService.fetchEpisodes(series.id, season.id);
       // B4: E1-first ascending (portal returns newest-first).
       const episodes = sortEpisodesAscending(data.episodes || []);
+
+      if (silent) return episodes;
 
       this.currentSeason = season;
       this.viewMode = 'episodes';
@@ -662,7 +680,7 @@ class VodState {
       }, 'vodState.loadEpisodes');
 
       logger.state.info('Episodes loaded', {
-        seriesId: this.currentSeries.id,
+        seriesId: series.id,
         seasonId: season.id,
         episodeCount: episodes.length
       });
@@ -671,7 +689,7 @@ class VodState {
 
     } catch (error) {
       logger.state.error('Failed to load episodes', {
-        seriesId: this.currentSeries?.id,
+        seriesId: series.id,
         seasonId: season.id,
         error: {
           message: error.message,
@@ -680,6 +698,32 @@ class VodState {
       });
       throw error;
     }
+  }
+
+  /**
+   * Playback context for an episode started outside the seasons/episodes
+   * drill-down (detail modal). Sets what `playEpisode` /
+   * `resolveNextEpisodeTarget` read (current series + season, `vodSeasons`
+   * for the cross-season step, `vodEpisodes`) without changing `viewMode`,
+   * so the Home rows underneath stay consistent with the DOM.
+   */
+  setSeriesContext(series, season = null, { seasons, episodes } = {}) {
+    if (!series) return;
+    this.currentSeries = series;
+    this.currentSeason = season || null;
+    this.rememberSeriesProbe(series.id, true);
+
+    const patch = { currentSeries: series, currentSeason: season || null };
+    if (Array.isArray(seasons)) patch.vodSeasons = sortSeasonsAscending(seasons);
+    if (Array.isArray(episodes)) patch.vodEpisodes = sortEpisodesAscending(episodes);
+    store.setState(patch, 'vodState.setSeriesContext');
+
+    logger.state.debug('Series context set', {
+      seriesId: series.id,
+      seasonId: season ? season.id : null,
+      seasons: Array.isArray(seasons) ? seasons.length : undefined,
+      episodes: Array.isArray(episodes) ? episodes.length : undefined
+    });
   }
 
   goBackToCategories() {

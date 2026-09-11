@@ -7,10 +7,74 @@ import { CONFIG } from '../config.js';
 import { logger } from '../utils/logger.js';
 import { buildVodMoviesUrl } from '../utils/vod-sort-ui.js';
 
+/** Query string from an object; empty / null values are dropped. */
+function buildQuery(params) {
+  const search = new URLSearchParams();
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value == null || value === '') return;
+    search.set(key, String(value));
+  });
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
 class ApiService {
   constructor() {
     this.baseUrl = window.location.origin;
+    // In-flight TMDB meta requests keyed by URL: the hero and the detail
+    // modal often ask for the same title within the same second.
+    this.metaInFlight = new Map();
     logger.api.info('API Service initialized', { baseUrl: this.baseUrl });
+  }
+
+  /**
+   * GET a JSON document, deduping identical in-flight requests by URL.
+   * Resolves `null` on a non-OK response (TMDB meta is best-effort UI sugar).
+   */
+  fetchJsonDeduped(url) {
+    const pending = this.metaInFlight.get(url);
+    if (pending) return pending;
+    const promise = this.request(url)
+      .then(async (response) => {
+        if (!response.ok) {
+          logger.api.debug('Meta request not OK', { url, status: response.status });
+          return null;
+        }
+        return response.json();
+      })
+      .catch((error) => {
+        logger.api.warn('Meta request failed', { url, error: error.message });
+        return null;
+      })
+      .finally(() => {
+        this.metaInFlight.delete(url);
+      });
+    this.metaInFlight.set(url, promise);
+    return promise;
+  }
+
+  /**
+   * TMDB title metadata (backdrop, overview, cast, seasons, similar…).
+   * @param {string|number} id portal VOD id
+   * @param {{ title?: string, year?: string|number, kind?: 'auto'|'movie'|'series', category?: string }} [options]
+   * @returns {Promise<object|null>} parsed JSON (`{ found:false, reason }` included) or null on non-OK
+   */
+  fetchTitleMeta(id, { title, year, kind = 'auto', category } = {}) {
+    if (id == null || id === '') return Promise.resolve(null);
+    const url = `/api/vod/${encodeURIComponent(String(id))}/meta${buildQuery({ title, year, kind: kind || 'auto', category })}`;
+    return this.fetchJsonDeduped(url);
+  }
+
+  /**
+   * TMDB season metadata (episode names, stills, overviews).
+   * @param {string|number} id portal VOD id
+   * @param {number} seasonNumber 1-based season number
+   * @param {{ title?: string, year?: string|number }} [options]
+   */
+  fetchSeasonMeta(id, seasonNumber, { title, year } = {}) {
+    if (id == null || id === '' || seasonNumber == null || seasonNumber === '') return Promise.resolve(null);
+    const url = `/api/vod/${encodeURIComponent(String(id))}/meta/season/${encodeURIComponent(String(seasonNumber))}${buildQuery({ title, year })}`;
+    return this.fetchJsonDeduped(url);
   }
 
   async request(url, options = {}) {
