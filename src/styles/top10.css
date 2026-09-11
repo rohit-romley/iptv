@@ -1,1 +1,83 @@
-/* top10 — populated by the Netflix-parity work (see docs/superpowers/plans/2026-09-11-netflix-parity.md) */
+/* Netflix "Top 10" row — huge dark outlined numerals left of each poster.
+   Helpers: src/utils/top10.js (`top10RowItems`, `rankBadgeHtml`).
+
+   Row markup the renderer must emit:
+
+   <div class="content-row is-top10" …>
+     <div class="swiper …"><div class="swiper-wrapper">
+       <div class="swiper-slide">
+         <span class="top10-rank" aria-label="Rank 3">3</span>      ← first child of the slide
+         <div class="content-card" …>…</div>
+       </div>
+       …
+       <div class="swiper-slide">
+         <span class="top10-rank top10-rank-two-digit" aria-label="Rank 10">10</span>
+         <div class="content-card" …>…</div>
+       </div>
+     </div></div>
+   </div>
+
+   `.swiper-slide` is already `position: relative` (components.css). The
+   numeral is a sibling of the card, not a child, so the card's hover scale
+   never moves it; DOM order paints the poster over the numeral, which is how
+   the wide "10" tucks behind its poster exactly like Netflix. */
+
+.content-row.is-top10 .swiper-slide {
+    padding-left: 56px;
+}
+
+.content-row.is-top10 .top10-rank {
+    position: absolute;
+    left: 0;
+    /* Bottom-aligned with the poster, not the card: the poster card carries a
+       one-line `.content-card-info` (0.5rem padding + 0.875rem name) below it. */
+    bottom: 2.1rem;
+    width: 56px;
+    display: block;
+    text-align: right;
+    font-family: var(--font-family);
+    font-size: 96px;
+    font-weight: 900;
+    line-height: 1;
+    color: #141414;
+    -webkit-text-stroke: 3px #7a7a7a;
+    letter-spacing: -0.06em;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+}
+
+.content-row.is-top10 .top10-rank-two-digit {
+    font-size: 72px;
+    letter-spacing: -0.14em;
+    /* Wider than the gutter on purpose — the trailing digit slips behind the poster. */
+    left: 2px;
+    text-align: left;
+}
+
+/* A row with meta lines under every poster can opt into a taller info offset. */
+.content-row.is-top10.has-meta .top10-rank {
+    bottom: 3rem;
+}
+
+@media (max-width: 768px) {
+    .content-row.is-top10 .swiper-slide {
+        padding-left: 32px;
+    }
+
+    .content-row.is-top10 .top10-rank {
+        width: 32px;
+        bottom: 1.9rem;
+        font-size: 48px;
+        -webkit-text-stroke: 2px #7a7a7a;
+    }
+
+    .content-row.is-top10 .top10-rank-two-digit {
+        font-size: 40px;
+        left: 0;
+    }
+
+    .content-row.is-top10.has-meta .top10-rank {
+        bottom: 2.7rem;
+    }
+}
