@@ -27,8 +27,13 @@ const {
     startCatalogSyncScheduler
 } = require('./services/catalog-sync');
 const { buildRecommendations } = require('./services/rec-engine');
-const { isCamCategory, isCamVodItem } = require('./services/catalog-lang');
+const { isAdultCategory, isCamCategory, isCamVodItem } = require('./services/catalog-lang');
 const { attachRatingsToTiles, lookupCachedRatings } = require('./services/ratings-enrich');
+const { tmdbGet, tmdbConfigured } = require('./services/tmdb-client');
+const { createTitleMetaService } = require('./services/title-meta');
+const { getTitleMetaCache } = require('./services/title-meta-cache');
+const { startVodCacheWarmer } = require('./services/vod-warm');
+const { isAllowedImageHost, isExternalImageHost, EXTERNAL_IMAGE_CACHE_CONTROL } = require('./services/image-allowlist');
 const { resolveDevBackend, holdProcess } = require('./services/dev-listen');
 const { createPortalScheduler } = require('./services/portal-scheduler');
 const {
@@ -1478,23 +1483,26 @@ app.get('/api/image', async (req, res) => {
         // portal's misc/logos dir — see resolveImageUrl)
         let url = resolveImageUrl(imageUrl);
 
-        // Only allow images from the same domain or relative URLs
-        const isSameDomain = url.hostname.includes(CONFIG.hostname) ||
-            url.hostname === CONFIG.hostname ||
-            imageUrl.startsWith('/');
+        // Same-domain / relative URLs, plus exact TMDB and YouTube thumbnail
+        // hosts (services/image-allowlist) for the title detail sheet.
+        const isAllowed = imageUrl.startsWith('/') || isAllowedImageHost(url.hostname, CONFIG.hostname);
 
-        if (!isSameDomain) {
+        if (!isAllowed) {
             console.warn(`[IMAGE PROXY] Blocked cross-domain image: ${url.toString()}`);
             return res.status(403).send('Image proxy only allows same-domain images');
         }
 
+        const isExternal = isExternalImageHost(url.hostname);
         console.log(`[IMAGE PROXY] Fetching: ${url.toString()}`);
 
+        // Portal fingerprint headers only for the portal; third-party CDNs get a plain GET.
         const fetchImage = (target) => fetch(target, {
-            headers: {
-                'User-Agent': CONFIG.userAgent,
-                'Referer': BASE_URL + '/',
-            }
+            headers: isExternal
+                ? { 'User-Agent': CONFIG.userAgent }
+                : {
+                    'User-Agent': CONFIG.userAgent,
+                    'Referer': BASE_URL + '/',
+                }
         });
 
         let imageResponse = await fetchImage(url.toString());
@@ -1515,7 +1523,8 @@ app.get('/api/image', async (req, res) => {
 
         const contentType = imageResponse.headers.get('content-type') || 'image/jpeg';
         res.set('Content-Type', contentType);
-        res.set('Cache-Control', 'public, max-age=86400'); // Cache for 1 day
+        // TMDB/YouTube artwork paths are content-addressed → immutable; portal images 1 day.
+        res.set('Cache-Control', isExternal ? EXTERNAL_IMAGE_CACHE_CONTROL : 'public, max-age=86400');
 
         imageResponse.body.pipe(res);
 
@@ -1661,6 +1670,53 @@ app.post('/api/vod/ratings/lookup', express.json({ limit: '64kb' }), (req, res) 
     } catch (err) {
         console.error('[RATING LOOKUP] Error:', err.message);
         res.status(500).json({ error: err.message, ratings: {}, hits: 0 });
+    }
+});
+
+// TMDB title metadata (detail sheet / hero). SQLite cache in db/meta.db.
+const titleMetaService = createTitleMetaService({
+    tmdbGet,
+    tmdbConfigured,
+    catalog: catalogCache,
+    cache: getTitleMetaCache()
+});
+
+function queryString(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+// API: TMDB title metadata — always 200; `found:false` carries a reason.
+app.get('/api/vod/:id/meta', async (req, res) => {
+    try {
+        const kindParam = queryString(req.query.kind);
+        const meta = await titleMetaService.getTitleMeta({
+            vodId: req.params.id,
+            title: queryString(req.query.title),
+            year: queryString(req.query.year) || null,
+            kind: kindParam === 'movie' || kindParam === 'series' ? kindParam : 'auto',
+            category: queryString(req.query.category)
+        });
+        res.json(meta);
+    } catch (err) {
+        console.error('[TITLE META] route failed:', err.message);
+        res.json({ found: false, reason: 'tmdb_error' });
+    }
+});
+
+// API: TMDB season detail (episode names / stills / runtimes)
+app.get('/api/vod/:id/meta/season/:number', async (req, res) => {
+    try {
+        const season = await titleMetaService.getSeasonMeta({
+            vodId: req.params.id,
+            seasonNumber: req.params.number,
+            title: queryString(req.query.title),
+            year: queryString(req.query.year) || null,
+            category: queryString(req.query.category)
+        });
+        res.json(season);
+    } catch (err) {
+        console.error('[TITLE META] season route failed:', err.message);
+        res.json({ found: false, reason: 'tmdb_error' });
     }
 });
 
@@ -2594,6 +2650,16 @@ function startServer(port, callback) {
         console.log('');
         // Listen first; catalog sync is delayed background work (does not block bind).
         startCatalogSyncScheduler({ getCategories, getVodList });
+        if (process.env.VOD_WARM_CACHE !== 'false') {
+            // Pre-fills vod-list-cache (Most Watched + page 1 of every browsable
+            // category) through the same functions the routes use.
+            startVodCacheWarmer({
+                getCategories: () => getCategories('vod'),
+                getMostWatched: () => getVodList('*', 1, null, 'top'),
+                getVodList: (categoryId, page, sortby) => getVodList(categoryId, page, null, sortby),
+                isSkippedCategory: (category) => isAdultCategory(category.title) || isCamCategory(category.title)
+            });
+        }
         if (callback) callback(null, server);
     });
     server.on('error', (err) => {
