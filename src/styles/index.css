@@ -7,3 +7,9 @@
 @import './video.css';
 @import './responsive.css';
 
+@import './nav.css';
+@import './toast.css';
+@import './detail-modal.css';
+@import './player-chrome.css';
+@import './live.css';
+@import './top10.css';
