@@ -1,0 +1,656 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Task B: Netflix-style player chrome (auto-hide, click toggle, flash,
+// spinner, seek tooltip, speed menu, live pill, next-up countdown).
+
+const CSS_PATH = path.resolve(__dirname, '../../src/styles/player-chrome.css');
+
+// ---------------------------------------------------------------------------
+// Minimal hand-rolled DOM + timers (no jsdom).
+// ---------------------------------------------------------------------------
+
+function matches(el, selector) {
+  if (selector.startsWith('.')) return el.classes.has(selector.slice(1));
+  if (selector.startsWith('#')) return el.id === selector.slice(1);
+  return el.tagName === selector.toUpperCase();
+}
+
+function findAll(root, selector, out = []) {
+  for (const child of root.children) {
+    if (matches(child, selector)) out.push(child);
+    findAll(child, selector, out);
+  }
+  return out;
+}
+
+function fakeElement(tag = 'div') {
+  const classes = new Set();
+  const listeners = new Map();
+  const attrs = new Map();
+  const el = {
+    tagName: String(tag).toUpperCase(),
+    id: '',
+    children: [],
+    parentNode: null,
+    style: {},
+    textContent: '',
+    innerHTML: '',
+    hidden: false,
+    classes,
+    classList: {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+      contains: (n) => classes.has(n),
+      toggle(name, force) {
+        const on = force === undefined ? !classes.has(name) : Boolean(force);
+        if (on) classes.add(name); else classes.delete(name);
+        return on;
+      }
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      const set = listeners.get(type);
+      if (set) set.delete(fn);
+    },
+    listenerCount() {
+      let n = 0;
+      for (const set of listeners.values()) n += set.size;
+      return n;
+    },
+    dispatch(type, extra = {}) {
+      const ev = {
+        type,
+        target: el,
+        currentTarget: el,
+        defaultPrevented: false,
+        propagationStopped: false,
+        immediatePropagationStopped: false,
+        preventDefault() { ev.defaultPrevented = true; },
+        stopPropagation() { ev.propagationStopped = true; },
+        stopImmediatePropagation() { ev.immediatePropagationStopped = true; },
+        ...extra
+      };
+      for (const fn of [...(listeners.get(type) || [])]) fn(ev);
+      return ev;
+    },
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = el;
+      el.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = ref ? el.children.indexOf(ref) : -1;
+      child.parentNode = el;
+      if (idx === -1) el.children.push(child); else el.children.splice(idx, 0, child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = el.children.indexOf(child);
+      if (idx !== -1) el.children.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    },
+    remove() {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    },
+    setAttribute(name, value) { attrs.set(name, String(value)); },
+    getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+    removeAttribute(name) { attrs.delete(name); },
+    contains(node) {
+      let cursor = node;
+      while (cursor) {
+        if (cursor === el) return true;
+        cursor = cursor.parentNode;
+      }
+      return false;
+    },
+    querySelector(selector) { return findAll(el, selector)[0] || null; },
+    querySelectorAll(selector) { return findAll(el, selector); },
+    getBoundingClientRect() { return { left: 100, width: 200, top: 0, height: 18 }; },
+    focus() { el.focused = true; }
+  };
+  return el;
+}
+
+function fakeTimers() {
+  let now = 0;
+  let seq = 0;
+  const pending = new Map();
+  return {
+    setTimeout(fn, ms) {
+      seq += 1;
+      pending.set(seq, { fn, at: now + (Number(ms) || 0) });
+      return seq;
+    },
+    clearTimeout(id) { pending.delete(id); },
+    advance(ms) {
+      const target = now + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, entry] of pending) {
+          if (entry.at <= target && (!next || entry.at < next.entry.at)) next = { id, entry };
+        }
+        if (!next) break;
+        pending.delete(next.id);
+        now = next.entry.at;
+        next.entry.fn();
+      }
+      now = target;
+    },
+    pendingCount() { return pending.size; }
+  };
+}
+
+function fakeStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(String(key), String(value)),
+    removeItem: (key) => data.delete(key),
+    data
+  };
+}
+
+function formatTime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+async function setup({ storage = fakeStorage(), idleMs = 3000 } = {}) {
+  const { createPlayerChrome } = await import('../../src/ui/player-chrome.js');
+  const timers = fakeTimers();
+
+  const overlay = fakeElement('div');
+  overlay.id = 'video-overlay';
+  const closeBtn = fakeElement('button');
+  closeBtn.classList.add('video-overlay-close');
+  overlay.appendChild(closeBtn);
+  const topControls = fakeElement('div');
+  topControls.classList.add('video-overlay-controls');
+  overlay.appendChild(topControls);
+
+  const player = fakeElement('div');
+  player.classList.add('video-overlay-player');
+  overlay.appendChild(player);
+
+  const video = fakeElement('video');
+  video.paused = false;
+  video.ended = false;
+  video.duration = 1000;
+  video.playbackRate = 1;
+  player.appendChild(video);
+
+  const transport = fakeElement('div');
+  transport.id = 'video-transport';
+  player.appendChild(transport);
+  const progress = fakeElement('div');
+  progress.classList.add('video-transport-progress');
+  transport.appendChild(progress);
+  const seekInput = fakeElement('input');
+  seekInput.id = 'video-seek';
+  progress.appendChild(seekInput);
+
+  const controlsRow = fakeElement('div');
+  controlsRow.classList.add('video-transport-row');
+  transport.appendChild(controlsRow);
+  const skipBack = fakeElement('button');
+  skipBack.id = 'video-skip-back';
+  controlsRow.appendChild(skipBack);
+  const timeGroup = fakeElement('div');
+  timeGroup.classList.add('video-time-group');
+  controlsRow.appendChild(timeGroup);
+  const fullscreenButton = fakeElement('button');
+  fullscreenButton.id = 'video-fullscreen';
+  controlsRow.appendChild(fullscreenButton);
+
+  const documentRef = fakeElement('#document');
+  documentRef.createElement = (tag) => fakeElement(tag);
+  documentRef.createElementNS = (_ns, tag) => fakeElement(tag);
+
+  const calls = { togglePlay: 0, toggleFullscreen: 0, nextEpisode: 0 };
+  const chrome = createPlayerChrome({
+    overlay,
+    video,
+    transport,
+    seekInput,
+    controlsRow,
+    fullscreenButton,
+    onTogglePlay: () => {
+      calls.togglePlay += 1;
+      video.paused = !video.paused;
+    },
+    onToggleFullscreen: () => { calls.toggleFullscreen += 1; },
+    onNextEpisode: () => { calls.nextEpisode += 1; },
+    formatTime,
+    storage,
+    idleMs,
+    documentRef,
+    windowRef: timers
+  });
+
+  return {
+    chrome, timers, overlay, video, transport, seekInput, controlsRow, timeGroup,
+    fullscreenButton, documentRef, storage, calls
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Idle auto-hide
+// ---------------------------------------------------------------------------
+
+test('idle: chrome-idle is added after idleMs while playing and cleared by activity', async () => {
+  const { overlay, timers } = await setup();
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  timers.advance(2999);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  timers.advance(1);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+
+  overlay.dispatch('mousemove');
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'activity wakes the chrome');
+  timers.advance(2000);
+  overlay.dispatch('keydown', { key: 'ArrowRight' });
+  timers.advance(2000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'timer restarts on every activity');
+  timers.advance(1000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+});
+
+test('idle: never idles while paused or ended; setPaused controls it explicitly', async () => {
+  const { chrome, overlay, video, timers } = await setup();
+  video.paused = true;
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'paused video keeps controls');
+
+  video.paused = false;
+  video.dispatch('play');
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+
+  video.paused = true;
+  video.dispatch('pause');
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'pause event shows controls');
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+
+  video.paused = false;
+  video.dispatch('play');
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+  chrome.setPaused(true);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  chrome.setPaused(false);
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+
+  video.ended = true;
+  video.dispatch('ended');
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'ended video keeps controls');
+});
+
+test('idle: pointer resting over the transport never idles; wake() restarts the timer', async () => {
+  const { chrome, overlay, transport, timers } = await setup();
+  transport.dispatch('mouseenter');
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  transport.dispatch('mouseleave');
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+
+  chrome.wake();
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+});
+
+// ---------------------------------------------------------------------------
+// 2/3. Click toggle + flash
+// ---------------------------------------------------------------------------
+
+test('click: a single click on the video toggles play after 250 ms and flashes; double click goes fullscreen', async () => {
+  const { overlay, video, timers, calls } = await setup();
+  video.dispatch('click');
+  assert.equal(calls.togglePlay, 0, 'single click is deferred to detect a double click');
+  timers.advance(250);
+  assert.equal(calls.togglePlay, 1);
+  const flash = overlay.querySelector('.player-flash');
+  assert.ok(flash, 'flash element is created lazily inside the overlay');
+  // Toggle paused the (playing) video → video.paused is now true → glyph 'play'.
+  assert.equal(flash.getAttribute('data-kind'), 'play');
+  assert.equal(flash.classList.contains('is-animating'), true);
+  timers.advance(600);
+  assert.equal(flash.classList.contains('is-animating'), false);
+
+  video.dispatch('click');
+  timers.advance(100);
+  video.dispatch('click');
+  assert.equal(calls.toggleFullscreen, 1);
+  timers.advance(500);
+  assert.equal(calls.togglePlay, 1, 'double click cancels the pending single-click toggle');
+});
+
+test('click: clicks whose target is not the video are ignored', async () => {
+  const { video, transport, timers, calls } = await setup();
+  video.dispatch('click', { target: transport });
+  timers.advance(500);
+  assert.equal(calls.togglePlay, 0);
+});
+
+test('flash: known kinds set data-kind and re-arm the animation; unknown kinds are ignored', async () => {
+  const { chrome, overlay, timers } = await setup();
+  chrome.flash('forward');
+  const flash = overlay.querySelector('.player-flash');
+  assert.equal(flash.getAttribute('data-kind'), 'forward');
+  assert.match(flash.innerHTML, /10»/);
+  chrome.flash('mute');
+  assert.equal(flash.getAttribute('data-kind'), 'mute');
+  assert.match(flash.innerHTML, /<svg/);
+  timers.advance(600);
+  assert.equal(flash.classList.contains('is-animating'), false);
+  chrome.flash('nope');
+  assert.equal(flash.getAttribute('data-kind'), 'mute');
+  assert.equal(overlay.querySelectorAll('.player-flash').length, 1, 'one flash element is reused');
+});
+
+// ---------------------------------------------------------------------------
+// 4. Buffering spinner
+// ---------------------------------------------------------------------------
+
+test('spinner: shows 300 ms after waiting if still not playing; hides on playing; setBuffering forces', async () => {
+  const { chrome, overlay, video, timers } = await setup();
+  video.dispatch('waiting');
+  timers.advance(299);
+  const early = overlay.querySelector('.player-spinner');
+  assert.equal(Boolean(early && early.classList.contains('is-visible')), false);
+  timers.advance(1);
+  const spinner = overlay.querySelector('.player-spinner');
+  assert.ok(spinner);
+  assert.equal(spinner.classList.contains('is-visible'), true);
+  video.dispatch('playing');
+  assert.equal(spinner.classList.contains('is-visible'), false);
+
+  video.dispatch('seeking');
+  timers.advance(100);
+  video.dispatch('seeked');
+  timers.advance(500);
+  assert.equal(spinner.classList.contains('is-visible'), false, 'quick recovery never shows the ring');
+
+  chrome.setBuffering(true);
+  assert.equal(spinner.classList.contains('is-visible'), true);
+  chrome.setBuffering(false);
+  assert.equal(spinner.classList.contains('is-visible'), false);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Seek tooltip
+// ---------------------------------------------------------------------------
+
+test('seek tooltip: follows the pointer, clamps to 0–1, hides on mouseleave and is skipped when live', async () => {
+  const { chrome, transport, seekInput, video } = await setup();
+  seekInput.dispatch('mousemove', { clientX: 150 });
+  const tip = transport.querySelector('.video-seek-tooltip');
+  assert.ok(tip, 'tooltip is created lazily inside the transport');
+  assert.equal(tip.style.left, '25%');
+  assert.equal(tip.textContent, '4:10');
+  assert.equal(tip.classList.contains('is-visible'), true);
+
+  seekInput.dispatch('mousemove', { clientX: 900 });
+  assert.equal(tip.style.left, '100%');
+  assert.equal(tip.textContent, '16:40');
+  seekInput.dispatch('mousemove', { clientX: -50 });
+  assert.equal(tip.style.left, '0%');
+  assert.equal(tip.textContent, '0:00');
+
+  video.duration = Infinity;
+  seekInput.dispatch('mousemove', { clientX: 200 });
+  assert.equal(tip.textContent, '0:00', 'non-finite duration is treated as 0');
+
+  seekInput.dispatch('mouseleave');
+  assert.equal(tip.classList.contains('is-visible'), false);
+
+  chrome.setLive(true);
+  seekInput.dispatch('mousemove', { clientX: 150 });
+  assert.equal(tip.classList.contains('is-visible'), false, 'live mode has no seek tooltip');
+});
+
+// ---------------------------------------------------------------------------
+// 6. Speed menu
+// ---------------------------------------------------------------------------
+
+test('speed: button is inserted before fullscreen, menu selects/persists the rate, stored rate applies on loadedmetadata', async () => {
+  const storage = fakeStorage();
+  const { controlsRow, fullscreenButton, video, overlay, timers } = await setup({ storage });
+  const button = controlsRow.querySelector('#video-speed');
+  assert.ok(button, 'speed button exists');
+  assert.equal(button.tagName, 'BUTTON');
+  assert.equal(button.type, 'button');
+  assert.equal(button.classList.contains('video-transport-btn'), true);
+  assert.equal(button.classList.contains('video-speed-btn'), true);
+  assert.equal(button.getAttribute('aria-haspopup'), 'true');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(button.getAttribute('title'), 'Playback speed');
+  assert.equal(button.textContent, '1×');
+  assert.equal(controlsRow.children.indexOf(button), controlsRow.children.indexOf(fullscreenButton) - 2,
+    'button (then its menu) sit directly before the fullscreen button');
+
+  const menu = controlsRow.querySelector('.video-speed-menu');
+  assert.ok(menu);
+  assert.equal(menu.getAttribute('role'), 'menu');
+  const items = menu.querySelectorAll('button');
+  assert.deepEqual(items.map((i) => i.textContent), ['0.5×', '0.75×', '1×', '1.25×', '1.5×', '2×']);
+  assert.ok(items.every((i) => i.getAttribute('role') === 'menuitemradio'));
+  assert.equal(items[2].getAttribute('aria-checked'), 'true');
+
+  // Open: menu visible, never idles while open.
+  button.dispatch('click');
+  assert.equal(menu.classList.contains('is-open'), true);
+  assert.equal(menu.hidden, false);
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'open menu keeps the chrome awake');
+
+  // Select 1.5×.
+  items[4].dispatch('click');
+  assert.equal(video.playbackRate, 1.5);
+  assert.equal(button.textContent, '1.5×');
+  assert.equal(storage.getItem('iptv_playback_rate'), '1.5');
+  assert.equal(items[4].getAttribute('aria-checked'), 'true');
+  assert.equal(items[2].getAttribute('aria-checked'), 'false');
+  assert.equal(menu.classList.contains('is-open'), false, 'selecting closes the menu');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true, 'idle resumes after the menu closes');
+
+  // A fresh chrome restores the stored rate.
+  const second = await setup({ storage });
+  assert.equal(second.controlsRow.querySelector('#video-speed').textContent, '1.5×');
+  second.video.playbackRate = 1;
+  second.video.dispatch('loadedmetadata');
+  assert.equal(second.video.playbackRate, 1.5);
+});
+
+test('speed: Esc closes the menu without reaching the overlay; clicking outside closes it too', async () => {
+  const { controlsRow, documentRef } = await setup();
+  const button = controlsRow.querySelector('#video-speed');
+  const menu = controlsRow.querySelector('.video-speed-menu');
+  assert.equal(documentRef.listenerCount(), 0, 'no document listeners while the menu is closed');
+
+  button.dispatch('click');
+  assert.ok(documentRef.listenerCount() > 0, 'document listeners are attached only while open');
+  const esc = documentRef.dispatch('keydown', { key: 'Escape' });
+  assert.equal(esc.propagationStopped, true, 'the overlay Esc handler must not also close the player');
+  assert.equal(menu.classList.contains('is-open'), false);
+  assert.equal(documentRef.listenerCount(), 0);
+
+  button.dispatch('click');
+  documentRef.dispatch('click', { target: button });
+  assert.equal(menu.classList.contains('is-open'), true, 'clicking the toggle itself does not count as outside');
+  documentRef.dispatch('click', { target: menu.querySelector('button') });
+  assert.equal(menu.classList.contains('is-open'), true, 'clicks inside the menu are not outside');
+  documentRef.dispatch('click', { target: controlsRow });
+  assert.equal(menu.classList.contains('is-open'), false);
+  assert.equal(documentRef.listenerCount(), 0);
+});
+
+test('speed: invalid stored rates are ignored', async () => {
+  const { controlsRow, video } = await setup({ storage: fakeStorage({ iptv_playback_rate: '9' }) });
+  assert.equal(controlsRow.querySelector('#video-speed').textContent, '1×');
+  video.dispatch('loadedmetadata');
+  assert.equal(video.playbackRate, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 7. Live
+// ---------------------------------------------------------------------------
+
+test('live: setLive toggles is-live and lazily creates the LIVE pill inside the time group', async () => {
+  const { chrome, overlay, timeGroup } = await setup();
+  assert.equal(overlay.classList.contains('is-live'), false);
+  chrome.setLive(true);
+  assert.equal(overlay.classList.contains('is-live'), true);
+  const pill = timeGroup.querySelector('.player-live-pill');
+  assert.ok(pill, 'pill lives inside .video-time-group');
+  assert.ok(pill.querySelector('.player-live-dot'));
+  assert.equal(pill.querySelector('.player-live-label').textContent, 'LIVE');
+  chrome.setLive(false);
+  assert.equal(overlay.classList.contains('is-live'), false);
+  chrome.setLive(true);
+  assert.equal(timeGroup.querySelectorAll('.player-live-pill').length, 1, 'pill is created once');
+});
+
+// ---------------------------------------------------------------------------
+// 8. Next-up countdown
+// ---------------------------------------------------------------------------
+
+test('next-up: counts down every second and fires onNextEpisode at zero', async () => {
+  const { chrome, overlay, timers, calls } = await setup();
+  chrome.showNextUpCountdown({ title: 'S1 · E2 · The one after', seconds: 3 });
+  const card = overlay.querySelector('.player-next-up');
+  assert.ok(card);
+  assert.equal(card.querySelector('.player-next-up-kicker').textContent, 'Next episode');
+  assert.equal(card.querySelector('.player-next-up-title').textContent, 'S1 · E2 · The one after');
+  const text = card.querySelector('.player-next-up-text');
+  assert.equal(text.textContent, 'Playing in 3…');
+  assert.ok(card.querySelector('.player-next-up-play'));
+  assert.ok(card.querySelector('.player-next-up-cancel'));
+  assert.equal(card.querySelector('.player-next-up-play').textContent, 'Play now');
+  assert.equal(card.querySelector('.player-next-up-cancel').textContent, 'Cancel');
+
+  timers.advance(1000);
+  assert.equal(text.textContent, 'Playing in 2…');
+  timers.advance(1000);
+  assert.equal(text.textContent, 'Playing in 1…');
+  assert.equal(calls.nextEpisode, 0);
+  timers.advance(1000);
+  assert.equal(calls.nextEpisode, 1);
+  assert.equal(overlay.querySelector('.player-next-up'), null, 'card is removed when it fires');
+  timers.advance(5000);
+  assert.equal(calls.nextEpisode, 1, 'fires exactly once');
+});
+
+test('next-up: cancel(), the Cancel button and hideNextUpCountdown stop it; Play now fires immediately; one at a time', async () => {
+  const { chrome, overlay, timers, calls } = await setup();
+  const handle = chrome.showNextUpCountdown({ title: 'A', seconds: 5 });
+  timers.advance(1000);
+  handle.cancel();
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  timers.advance(10000);
+  assert.equal(calls.nextEpisode, 0);
+
+  chrome.showNextUpCountdown({ title: 'B', seconds: 5 });
+  overlay.querySelector('.player-next-up-cancel').dispatch('click');
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  timers.advance(10000);
+  assert.equal(calls.nextEpisode, 0);
+
+  chrome.showNextUpCountdown({ title: 'C', seconds: 5 });
+  overlay.querySelector('.player-next-up-play').dispatch('click');
+  assert.equal(calls.nextEpisode, 1);
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  timers.advance(10000);
+  assert.equal(calls.nextEpisode, 1);
+
+  chrome.showNextUpCountdown({ title: 'D', seconds: 5 });
+  chrome.showNextUpCountdown({ title: 'E', seconds: 5 });
+  const cards = overlay.querySelectorAll('.player-next-up');
+  assert.equal(cards.length, 1, 'only one card at a time');
+  assert.equal(cards[0].querySelector('.player-next-up-title').textContent, 'E');
+  chrome.hideNextUpCountdown();
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  timers.advance(10000);
+  assert.equal(calls.nextEpisode, 1);
+
+  chrome.showNextUpCountdown({ title: 'F' });
+  assert.equal(overlay.querySelector('.player-next-up-text').textContent, 'Playing in 10…', 'default is 10 s');
+});
+
+// ---------------------------------------------------------------------------
+// 9. destroy()
+// ---------------------------------------------------------------------------
+
+test('destroy: removes every listener, timer and created element', async () => {
+  const { chrome, overlay, video, transport, seekInput, controlsRow, documentRef, timers, timeGroup } = await setup();
+  chrome.flash('play');
+  video.dispatch('waiting');
+  seekInput.dispatch('mousemove', { clientX: 120 });
+  chrome.setLive(true);
+  chrome.setLive(false);
+  chrome.showNextUpCountdown({ title: 'X', seconds: 9 });
+  controlsRow.querySelector('#video-speed').dispatch('click');
+  video.dispatch('click');
+  assert.ok(timers.pendingCount() > 0);
+
+  chrome.destroy();
+
+  assert.equal(timers.pendingCount(), 0, 'all timers cleared');
+  assert.equal(overlay.listenerCount(), 0);
+  assert.equal(video.listenerCount(), 0);
+  assert.equal(transport.listenerCount(), 0);
+  assert.equal(seekInput.listenerCount(), 0);
+  assert.equal(documentRef.listenerCount(), 0);
+  assert.equal(overlay.querySelector('.player-flash'), null);
+  assert.equal(overlay.querySelector('.player-spinner'), null);
+  assert.equal(overlay.querySelector('.video-seek-tooltip'), null);
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  assert.equal(controlsRow.querySelector('#video-speed'), null);
+  assert.equal(controlsRow.querySelector('.video-speed-menu'), null);
+  assert.equal(timeGroup.querySelector('.player-live-pill'), null);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+});
+
+// ---------------------------------------------------------------------------
+// CSS contract
+// ---------------------------------------------------------------------------
+
+test('css: player-chrome.css hides chrome + cursor when idle and hides seek/skip/speed when live', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  assert.match(css, /\.video-overlay\.chrome-idle[^{]*\{[^}]*cursor:\s*none/);
+  assert.match(css, /\.video-overlay\.chrome-idle \.video-transport/);
+  assert.match(css, /\.video-overlay\.chrome-idle \.video-overlay-controls/);
+  assert.match(css, /\.video-overlay\.chrome-idle \.video-overlay-close/);
+  assert.match(css, /pointer-events:\s*none/);
+  assert.match(css, /\.video-overlay\.is-live \.video-transport-progress/);
+  assert.match(css, /\.video-overlay\.is-live #video-skip-back/);
+  assert.match(css, /\.video-overlay\.is-live #video-skip-forward/);
+  assert.match(css, /\.video-overlay\.is-live \.video-speed-btn/);
+  assert.match(css, /\.player-live-pill/);
+  assert.match(css, /\.player-flash/);
+  assert.match(css, /@keyframes player-flash/);
+  assert.match(css, /\.player-spinner/);
+  assert.match(css, /\.video-seek-tooltip/);
+  assert.match(css, /\.video-speed-menu/);
+  assert.match(css, /\.player-next-up/);
+  assert.doesNotMatch(css, /:has\(/, 'Chrome 56 safe: no :has()');
+});
