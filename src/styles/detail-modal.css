@@ -1,1 +1,767 @@
-/* detail-modal — populated by the Netflix-parity work (see docs/superpowers/plans/2026-09-11-netflix-parity.md) */
+/* Netflix-style title detail modal (src/ui/detail-modal.js owns the markup).
+   The module adds .dm-root to #detail-overlay; these rules override the legacy
+   .detail-overlay flex layout from components.css (imported earlier). */
+
+body.dm-open {
+    overflow: hidden;
+}
+
+.dm-root {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1400;
+    display: block;
+    padding: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    animation: dm-fade 150ms ease-out both;
+}
+
+.dm-root[hidden] {
+    display: none;
+}
+
+.dm-backdrop {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    background: rgba(0, 0, 0, 0.72);
+}
+
+.dm-panel {
+    position: relative;
+    z-index: 1;
+    width: 920px;
+    width: min(920px, 94vw);
+    max-width: 94vw;
+    margin: 3vh auto;
+    background: #181818;
+    color: var(--text);
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+    outline: none;
+    animation: dm-rise 150ms ease-out both;
+}
+
+@keyframes dm-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes dm-rise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dm-root,
+    .dm-panel {
+        animation: none;
+    }
+}
+
+/* ---------------------------------------------------------------- close */
+
+.dm-close {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 3;
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: #181818;
+    color: var(--text);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.dm-close:hover,
+.dm-close:focus-visible {
+    background: #2a2a2a;
+    transform: scale(1.08);
+}
+
+/* ----------------------------------------------------------------- hero */
+
+.dm-hero {
+    position: relative;
+    width: 100%;
+    /* 16:9 with a padding-bottom fallback for Chrome 56 (no aspect-ratio). */
+    height: 0;
+    padding-bottom: 56.25%;
+    background: #000;
+    overflow: hidden;
+}
+
+@supports (aspect-ratio: 16 / 9) {
+    .dm-hero {
+        height: auto;
+        padding-bottom: 0;
+        aspect-ratio: 16 / 9;
+    }
+}
+
+.dm-hero-img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    display: block;
+    background: #000;
+}
+
+/* Portal posters are portrait: blurred cover behind a centred contain copy would
+   need two elements; a blurred, slightly zoomed cover reads as a backdrop. */
+.dm-hero-img.is-portrait {
+    object-position: center 20%;
+    filter: blur(2px) brightness(0.7) saturate(1.1);
+    transform: scale(1.04);
+}
+
+.dm-hero-img.is-empty {
+    visibility: hidden;
+}
+
+.dm-hero-shade {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    background: linear-gradient(0deg, #181818 0%, rgba(24, 24, 24, 0) 60%);
+}
+
+.dm-hero-content {
+    position: absolute;
+    left: 48px;
+    right: 48px;
+    bottom: 8%;
+    z-index: 2;
+}
+
+.dm-title {
+    margin: 0 0 20px;
+    font-size: clamp(1.75rem, 4vw, 3rem);
+    font-weight: 900;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+    max-width: 80%;
+}
+
+.dm-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+/* White pill Play like the hero's Play button. */
+.dm-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 120px;
+    padding: 0.7rem 1.75rem;
+    border: none;
+    border-radius: 4px;
+    background: var(--text);
+    color: var(--netflix-black);
+    font-family: inherit;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.dm-btn:hover,
+.dm-btn:focus-visible {
+    background: rgba(255, 255, 255, 0.78);
+    transform: scale(1.04);
+}
+
+.dm-btn:disabled,
+.dm-btn[aria-busy="true"] {
+    opacity: 0.6;
+    cursor: progress;
+    transform: none;
+}
+
+/* 40 px round outlined icon buttons. */
+.dm-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.55);
+    border-radius: 50%;
+    background: rgba(42, 42, 42, 0.6);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 1.25rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+}
+
+.dm-icon-btn:hover,
+.dm-icon-btn:focus-visible {
+    border-color: var(--text);
+    background: rgba(42, 42, 42, 0.9);
+    transform: scale(1.08);
+}
+
+.dm-icon-btn.is-on,
+.dm-icon-btn[aria-pressed="true"] {
+    border-color: var(--text);
+    background: var(--text);
+    color: var(--netflix-black);
+}
+
+/* The trailer button carries a label, so it becomes a pill rather than a circle. */
+.dm-icon-btn.dm-trailer {
+    width: auto;
+    padding: 0 16px;
+    border-radius: 20px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dm-icon-btn[hidden],
+.dm-trailer[hidden] {
+    display: none;
+}
+
+/* ----------------------------------------------------------------- body */
+
+.dm-body {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 32px;
+    padding: 8px 48px 24px;
+}
+
+.dm-main {
+    min-width: 0;
+}
+
+.dm-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-bottom: 10px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-dim);
+}
+
+.dm-meta-item {
+    white-space: nowrap;
+}
+
+.dm-chip {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 3px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
+    color: var(--text);
+}
+
+.dm-genres {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 0;
+    margin-bottom: 14px;
+    font-size: 0.9rem;
+    color: var(--text-dim);
+}
+
+.dm-genres:empty {
+    display: none;
+}
+
+.dm-genre::after {
+    content: '\00b7';
+    margin: 0 8px;
+    color: var(--text-muted);
+}
+
+.dm-genre:last-child::after {
+    content: none;
+}
+
+.dm-tagline {
+    margin: 0 0 10px;
+    font-size: 1rem;
+    font-style: italic;
+    color: var(--text-dim);
+}
+
+.dm-tagline[hidden] {
+    display: none;
+}
+
+.dm-overview {
+    margin: 0;
+    font-size: 1rem;
+    line-height: 1.55;
+    color: var(--text);
+}
+
+.dm-progress {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 18px;
+    font-size: 0.85rem;
+    color: var(--text-dim);
+}
+
+.dm-progress[hidden] {
+    display: none;
+}
+
+.dm-progress-bar {
+    flex: 1 1 auto;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.25);
+    overflow: hidden;
+}
+
+.dm-progress-bar > span {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: var(--accent);
+    transition: width var(--transition-base);
+}
+
+.dm-progress-left {
+    white-space: nowrap;
+}
+
+.dm-side {
+    min-width: 0;
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+.dm-side[hidden] {
+    display: none;
+}
+
+.dm-side-row {
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+}
+
+.dm-side-label {
+    color: var(--text-muted);
+    margin-right: 4px;
+}
+
+.dm-side-value {
+    color: var(--text);
+}
+
+/* ------------------------------------------------------------- episodes */
+
+.dm-episodes,
+.dm-similar {
+    padding: 8px 48px 24px;
+}
+
+.dm-episodes[hidden],
+.dm-similar[hidden] {
+    display: none;
+}
+
+.dm-episodes h3,
+.dm-similar h3 {
+    margin: 0 0 16px;
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dm-episodes-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #404040;
+}
+
+.dm-episodes-head h3 {
+    margin-bottom: 0;
+}
+
+.dm-season-select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding: 8px 36px 8px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.5);
+    border-radius: 4px;
+    background: #242424 url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%23fff' d='M1 1l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.dm-season-select:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+}
+
+.dm-episode-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.dm-episode-list[aria-busy="true"] {
+    opacity: 0.6;
+}
+
+.dm-episode {
+    display: grid;
+    grid-template-columns: 48px 168px minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    padding: 16px 12px;
+    border-bottom: 1px solid #404040;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background var(--transition-fast);
+}
+
+.dm-episode:hover,
+.dm-episode:focus-visible {
+    background: #333;
+    outline: none;
+}
+
+.dm-ep-num {
+    font-size: 1.5rem;
+    font-weight: 500;
+    color: #d2d2d2;
+    text-align: center;
+}
+
+.dm-ep-still {
+    position: relative;
+    width: 100%;
+    height: 0;
+    padding-bottom: 56.25%;
+    border-radius: 4px;
+    background: #2a2a2a;
+    overflow: hidden;
+}
+
+.dm-ep-still img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.dm-ep-still.is-empty img {
+    display: none;
+}
+
+.dm-ep-play {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.5);
+    color: var(--text);
+    font-size: 1rem;
+    padding-left: 3px;
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+}
+
+.dm-episode:hover .dm-ep-play,
+.dm-episode:focus-visible .dm-ep-play {
+    opacity: 1;
+}
+
+.dm-ep-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.dm-ep-progress[hidden] {
+    display: none;
+}
+
+.dm-ep-progress > span {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: var(--accent);
+}
+
+.dm-ep-text {
+    min-width: 0;
+}
+
+.dm-ep-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+.dm-ep-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dm-ep-runtime {
+    flex: 0 0 auto;
+    font-size: 0.9rem;
+    color: var(--text-dim);
+}
+
+.dm-ep-overview {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: #d2d2d2;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.dm-ep-overview:empty {
+    display: none;
+}
+
+.dm-episodes-empty {
+    margin: 16px 0 0;
+    color: var(--text-dim);
+}
+
+.dm-episodes-empty[hidden] {
+    display: none;
+}
+
+/* -------------------------------------------------------- more like this */
+
+.dm-similar-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 16px;
+}
+
+.dm-similar-card {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: #2f2f2f;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.dm-similar-card:hover,
+.dm-similar-card:focus-visible {
+    transform: scale(1.04);
+    box-shadow: var(--shadow-lg);
+    outline: none;
+}
+
+.dm-similar-card img {
+    display: block;
+    width: 100%;
+    /* 2:3 poster with padding fallback (aspect-ratio missing on Chrome 56). */
+    height: 0;
+    padding-bottom: 150%;
+    object-fit: cover;
+    background: var(--bg-dark);
+}
+
+@supports (aspect-ratio: 2 / 3) {
+    .dm-similar-card img {
+        height: auto;
+        padding-bottom: 0;
+        aspect-ratio: 2 / 3;
+    }
+}
+
+.dm-similar-title,
+.dm-similar-meta {
+    display: block;
+    padding: 0 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dm-similar-title {
+    padding-top: 10px;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.dm-similar-meta {
+    padding-bottom: 10px;
+    font-size: 0.75rem;
+    color: var(--text-dim);
+}
+
+/* -------------------------------------------------------------- trailer */
+
+.dm-trailer-frame {
+    position: relative;
+    margin: 0 48px 32px;
+    height: 0;
+    padding-bottom: 46.5%;
+    border-radius: 6px;
+    background: #000;
+    overflow: hidden;
+}
+
+.dm-trailer-frame[hidden] {
+    display: none;
+}
+
+.dm-trailer-frame iframe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+
+/* --------------------------------------------------------------- mobile */
+
+@media (max-width: 768px) {
+    .dm-panel {
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        min-height: 100%;
+        border-radius: 0;
+    }
+
+    .dm-hero {
+        padding-bottom: 75%;
+    }
+
+    @supports (aspect-ratio: 4 / 3) {
+        .dm-hero {
+            padding-bottom: 0;
+            aspect-ratio: 4 / 3;
+        }
+    }
+
+    .dm-hero-content {
+        left: 16px;
+        right: 16px;
+        bottom: 12px;
+    }
+
+    .dm-title {
+        max-width: 100%;
+        margin-bottom: 12px;
+    }
+
+    .dm-body,
+    .dm-episodes,
+    .dm-similar {
+        padding-left: 16px;
+        padding-right: 16px;
+    }
+
+    .dm-body {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    .dm-episode {
+        grid-template-columns: 32px 120px minmax(0, 1fr);
+        gap: 10px;
+        padding: 12px 6px;
+    }
+
+    .dm-ep-num {
+        font-size: 1.1rem;
+    }
+
+    .dm-ep-overview {
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+    }
+
+    .dm-similar-grid {
+        grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+        gap: 10px;
+    }
+
+    .dm-trailer-frame {
+        margin: 0 16px 24px;
+        padding-bottom: 56.25%;
+    }
+}
