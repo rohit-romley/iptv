@@ -11,7 +11,8 @@
  *   same portal category. The candidate list is cached; the catalog mapping is
  *   recomputed on every read so tiles follow the live catalog.
  * - SQLite cache (title-meta-cache): found 7 d, not-found 1 d; in-flight
- *   dedupe per key; TMDB failure → stale row if any, else `tmdb_error` uncached.
+ *   dedupe per key; TMDB failure → stale *found* row if any, else `tmdb_error`
+ *   uncached (a stale `no_match` is not re-served as authoritative).
  */
 
 const {
@@ -19,6 +20,7 @@ const {
   cleanedTitleWithoutYear,
   normalizeYear,
   normalizeForMatch,
+  isNearExactTitle,
   yearDistance,
   indexCatalogForMatch
 } = require('./title-matcher');
@@ -65,8 +67,18 @@ function preferredMediaOrder(kind, category) {
   return SERIES_CATEGORY_RE.test(String(category || '')) ? ['tv', 'movie'] : ['movie', 'tv'];
 }
 
-function yearOf(dateString) {
-  return normalizeYear(dateString);
+/**
+ * TMDB movie and tv ids are separate namespaces, so a catalog row may only be
+ * matched to a candidate of the same kind. Rows without a movie/series kind
+ * (`other`, null) are accepted.
+ * @param {{ kind?: string|null }} row
+ * @param {'movie'|'tv'|string} mediaType
+ */
+function rowKindMatches(row, mediaType) {
+  const kind = row && row.kind;
+  if (kind === 'series') return mediaType === 'tv';
+  if (kind === 'movie') return mediaType === 'movie';
+  return true;
 }
 
 function median(values) {
@@ -156,7 +168,7 @@ function collectSimilarCandidates(detail, mediaType) {
       out.push({
         id,
         title: String(row.title || row.name || row.original_title || row.original_name || ''),
-        year: yearOf(row.release_date || row.first_air_date),
+        year: normalizeYear(row.release_date || row.first_air_date),
         media_type: row.media_type === 'tv' || row.media_type === 'movie' ? row.media_type : mediaType
       });
       if (out.length >= SIMILAR_MAX_CANDIDATES) return out;
@@ -201,7 +213,7 @@ function createTitleMetaService({
   indexTtlMs = DEFAULT_INDEX_TTL_MS
 }) {
   const inflight = new Map();
-  let catalogIndex = null; // { byTmdbId, byNorm, rows, builtAt, version }
+  let catalogIndex = null; // { byTmdbId, byNorm, byCategory, builtAt, version }
 
   // -------------------------------------------------------------------------
   // Catalog helpers
@@ -228,8 +240,10 @@ function createTitleMetaService({
   /**
    * Catalog index for `similar` mapping. Built from `indexCatalogForMatch`
    * (tmdb_id map + precomputed normalized titles) plus an O(1) title map, so a
-   * read costs 40 lookups instead of 40 × 80k-row scans. Rebuilt after
-   * `indexTtlMs` only when the catalog sync version changed.
+   * read costs 40 lookups instead of 40 × 80k-row scans. Padding rows are kept
+   * per category (newest-first, as `findItems` returns them) so padding is a
+   * map lookup rather than a full-catalog scan. Rebuilt after `indexTtlMs` only
+   * when the catalog sync version changed.
    */
   function getCatalogIndex() {
     if (catalogIndex) {
@@ -257,24 +271,35 @@ function createTitleMetaService({
       if (bucket) bucket.push(entry);
       else byNorm.set(entry.norm, [entry]);
     }
-    catalogIndex = { byTmdbId, byNorm, rows, builtAt: now(), version: catalogVersion() };
+    const byCategory = new Map();
+    for (const row of rows) {
+      if (!row || row.id == null || row.category_id == null) continue;
+      const categoryId = String(row.category_id);
+      const bucket = byCategory.get(categoryId);
+      if (bucket) bucket.push(row);
+      else byCategory.set(categoryId, [row]);
+    }
+    catalogIndex = { byTmdbId, byNorm, byCategory, builtAt: now(), version: catalogVersion() };
     logger.log(`[TITLE META] indexed ${rows.length} catalog rows in ${Date.now() - started} ms`);
     return catalogIndex;
   }
 
   /**
    * tmdb_id first, then near-exact cleaned title with exact year (±1 fallback);
-   * year-less candidates need a unique near-exact title.
+   * year-less candidates need a unique near-exact title. Rows whose `kind`
+   * disagrees with the candidate's media type are never matched (TMDB movie/tv
+   * ids collide, and a same-titled movie must not stand in for a series).
    */
   function matchCandidateToCatalog(candidate, { byTmdbId, byNorm }) {
+    const mediaType = candidate.media_type === 'tv' ? 'tv' : 'movie';
     if (candidate.id != null) {
       const byId = byTmdbId.get(Number(candidate.id));
-      if (byId) return byId;
+      if (byId && rowKindMatches(byId, mediaType)) return byId;
     }
     const norm = normalizeForMatch(candidate.title);
     if (!norm) return null;
-    const bucket = byNorm.get(norm);
-    if (!bucket || bucket.length === 0) return null;
+    const bucket = (byNorm.get(norm) || []).filter((entry) => rowKindMatches(entry.row, mediaType));
+    if (bucket.length === 0) return null;
     if (!candidate.year) return bucket.length === 1 ? bucket[0].row : null;
     let plusMinusOne = null;
     for (const entry of bucket) {
@@ -291,7 +316,6 @@ function createTitleMetaService({
    */
   function mapSimilar(candidates, { selfId, categoryId }) {
     const index = getCatalogIndex();
-    const { rows } = index;
     const seen = new Set([String(selfId)]);
     const tiles = [];
 
@@ -305,10 +329,8 @@ function createTitleMetaService({
     }
 
     if (tiles.length < SIMILAR_MIN_BEFORE_PAD && categoryId != null) {
-      const wanted = String(categoryId);
-      for (const row of rows) {
+      for (const row of index.byCategory.get(String(categoryId)) || []) {
         if (tiles.length >= SIMILAR_PAD_TARGET) break;
-        if (!row || row.id == null || String(row.category_id) !== wanted) continue;
         const id = String(row.id);
         if (seen.has(id) || isUnplayableRow(row)) continue;
         seen.add(id);
@@ -334,8 +356,16 @@ function createTitleMetaService({
    */
   async function searchOne(mediaType, cleanTitle, year, hintTmdbId) {
     const yearParam = mediaType === 'tv' ? 'first_air_date_year' : 'year';
+    // A stored catalog tmdb_id only wins when the hinted result is still
+    // plausible (near-exact title or year within ±1); otherwise a wrong id
+    // written earlier would be re-confirmed forever by the write-back.
+    const isPlausibleHint = (r) => {
+      if (isNearExactTitle(cleanTitle, r.title || r.name || r.original_title || r.original_name || '')) return true;
+      const dist = yearDistance(year, normalizeYear(r.release_date || r.first_air_date));
+      return dist != null && dist <= 1;
+    };
     const pickHint = (results) => (hintTmdbId != null
-      ? (results || []).find((r) => r && Number(r.id) === Number(hintTmdbId))
+      ? (results || []).find((r) => r && Number(r.id) === Number(hintTmdbId) && isPlausibleHint(r))
       : null);
 
     const first = await tmdbRequire(`/search/${mediaType}`, year ? { query: cleanTitle, [yearParam]: year } : { query: cleanTitle });
@@ -423,7 +453,7 @@ function createTitleMetaService({
 
     const isSeries = mediaType === 'tv';
     const title = String(detail.title || detail.name || '');
-    const year = yearOf(isSeries ? detail.first_air_date : detail.release_date);
+    const year = normalizeYear(isSeries ? detail.first_air_date : detail.release_date);
     const runtime = isSeries
       ? await seriesRuntime(detail, vodId)
       : (detail.runtime != null && Number(detail.runtime) > 0 ? Number(detail.runtime) : null);
@@ -481,6 +511,26 @@ function createTitleMetaService({
     } catch (err) {
       logger.warn(`[TITLE META] setMatchIds failed for ${vodId}: ${err.message}`);
     }
+  }
+
+  /**
+   * TMDB failed: serve the stale *found* row when one exists, else `tmdb_error`
+   * (uncached). A stale `no_match` row is not re-served — during an outage the
+   * honest answer is `tmdb_error`, so the client can retry rather than treat
+   * the title as permanently unmatched.
+   * @param {string} key
+   * @param {Error} err
+   * @param {string} what - log label
+   * @param {(payload: object) => object} serve
+   */
+  function serveStaleOrError(key, err, what, serve) {
+    const stale = cache.get(key);
+    if (stale && stale.found && stale.payload) {
+      logger.warn(`[TITLE META] TMDB failed for ${what}, serving stale: ${err.message}`);
+      return serve(stale.payload);
+    }
+    logger.error(`[TITLE META] TMDB failed for ${what}: ${err.message}`);
+    return { found: false, reason: 'tmdb_error' };
   }
 
   function dedupe(key, producer) {
@@ -546,13 +596,7 @@ function createTitleMetaService({
         logger.log(`[TITLE META] ${vodId} → tmdb ${payload.kind} ${payload.tmdbId} "${payload.title}" (${match.reason || match.confidence})`);
         return serveTitlePayload(payload, ctx);
       } catch (err) {
-        const stale = cache.get(key);
-        if (stale && stale.payload) {
-          logger.warn(`[TITLE META] TMDB failed for ${vodId}, serving stale: ${err.message}`);
-          return serveTitlePayload(stale.payload, ctx);
-        }
-        logger.error(`[TITLE META] TMDB failed for ${vodId}: ${err.message}`);
-        return { found: false, reason: 'tmdb_error' };
+        return serveStaleOrError(key, err, vodId, (payload) => serveTitlePayload(payload, ctx));
       }
     });
   }
@@ -610,13 +654,7 @@ function createTitleMetaService({
         cache.set(key, { vodId, tmdbId: series.tmdbId, found: true, payload });
         return payload;
       } catch (err) {
-        const stale = cache.get(key);
-        if (stale && stale.payload) {
-          logger.warn(`[TITLE META] TMDB season failed for ${vodId} S${seasonNumber}, serving stale: ${err.message}`);
-          return stale.payload;
-        }
-        logger.error(`[TITLE META] TMDB season failed for ${vodId} S${seasonNumber}: ${err.message}`);
-        return { found: false, reason: 'tmdb_error' };
+        return serveStaleOrError(key, err, `${vodId} S${seasonNumber}`, (payload) => payload);
       }
     });
   }

@@ -144,6 +144,14 @@ test('overlapping runs are skipped: a tick during an in-flight run does not star
   warmer.stop();
 });
 
+test('stop() before the first tick cancels the initial timer and nothing ever runs', () => {
+  const { warmer, calls, timers } = harness();
+  assert.equal(timers.size(), 1);
+  warmer.stop();
+  assert.equal(timers.size(), 0);
+  assert.deepEqual(calls, []);
+});
+
 test('stop() cancels the pending timer and prevents rescheduling after an in-flight run', async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });

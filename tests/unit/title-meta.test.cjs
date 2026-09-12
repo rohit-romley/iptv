@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { TitleMetaCache, titleKey, seasonKey, FOUND_TTL_MS } = require('../../services/title-meta-cache.js');
+const { TitleMetaCache, titleKey, seasonKey, FOUND_TTL_MS, NOT_FOUND_TTL_MS } = require('../../services/title-meta-cache.js');
 const { createTitleMetaService, tmdbImageProxyUrl, preferredMediaOrder } = require('../../services/title-meta.js');
 
 // ---------------------------------------------------------------------------
@@ -121,9 +121,17 @@ const HEAT_DETAIL = {
 // Harness
 // ---------------------------------------------------------------------------
 
+const tempDirs = [];
+
 function tempDbPath() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'title-meta-svc-')), 'meta.db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'title-meta-svc-'));
+  tempDirs.push(dir);
+  return path.join(dir, 'meta.db');
 }
+
+test.after(() => {
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 function catalogRows() {
   return [
@@ -331,7 +339,7 @@ test('similar: year-less candidates only match a unique near-exact title; ±1 ye
     ...HEAT_DETAIL,
     recommendations: { results: [
       { id: 5001, title: 'Heat' }, // no year, two catalog "Heat" rows → ambiguous, skipped
-      { id: 5002, title: 'Game of Thrones', release_date: '2012-01-01' }, // ±1 → GoT (2011)
+      { id: 5002, name: 'Game of Thrones', first_air_date: '2012-01-01', media_type: 'tv' }, // ±1 → GoT (2011)
       { id: 5003, title: 'Heat', release_date: '1986-06-06' } // exact 1986 → 701
     ] },
     similar: { results: [] }
@@ -339,6 +347,38 @@ test('similar: year-less candidates only match a unique near-exact title; ±1 ye
   const h = harness({ catalog: fakeCatalog(rows), tmdb: fakeTmdb({ '/movie/949': () => detail }) });
   const meta = await h.service.getTitleMeta({ vodId: '900', title: 'Heat (English)', year: '1995', kind: 'movie' });
   assert.deepEqual(meta.similar.map((s) => s.id).slice(0, 2), ['200', '701']);
+  h.cache.close();
+});
+
+test('similar: a candidate never matches a catalog row of the other kind (tmdb_id namespaces collide; same-titled movie ≠ series)', async () => {
+  const rows = catalogRows();
+  // Movie row whose tmdb_id happens to equal Game of Thrones' *tv* id (1399).
+  rows.push({ id: '800', raw_name: 'Unrelated Film (English)', cleaned_title: 'Unrelated Film', year: '2011', category_id: '5', category_title: 'ENGLISH | LATEST MOVIES', kind: 'movie', added: '2026-02-01 10:00:00', screenshot: null, tmdb_id: 1399 });
+  // Movie row titled exactly like the Lost series recommendation (same year).
+  rows.push({ id: '801', raw_name: 'Lost (English)', cleaned_title: 'Lost', year: '2004', category_id: '5', category_title: 'ENGLISH | LATEST MOVIES', kind: 'movie', added: '2026-02-02 10:00:00', screenshot: null, tmdb_id: null });
+  // Series row with the Breaking Bad *movie* id (62000) — a movie candidate must not pick it up either.
+  // (Different category from the title so it cannot arrive via same-category padding.)
+  rows.push({ id: '802', raw_name: 'Unrelated Show (English)', cleaned_title: 'Unrelated Show', year: '2018', category_id: '9', category_title: 'HINDI | WEB SERIES', kind: 'series', added: '2026-02-03 10:00:00', screenshot: null, tmdb_id: 62000 });
+  // Row without a movie/series kind still matches by id.
+  rows.push({ id: '803', raw_name: 'Kindless (English)', cleaned_title: 'Kindless', year: '2020', category_id: '9', category_title: 'ENGLISH | MISC', kind: 'other', added: '2026-02-04 10:00:00', screenshot: null, tmdb_id: 4242 });
+  const detail = {
+    ...BREAKING_BAD_DETAIL,
+    recommendations: { results: [
+      { id: 1399, name: 'Game of Thrones', first_air_date: '2011-04-17', media_type: 'tv' },
+      { id: 4607, name: 'Lost', first_air_date: '2004-09-22', media_type: 'tv' },
+      { id: 62000, title: 'Breaking Bad: The Movie', release_date: '2018-01-01', media_type: 'movie' },
+      { id: 4242, name: 'Kindless', first_air_date: '2020-01-01', media_type: 'tv' }
+    ] },
+    similar: { results: [] }
+  };
+  const h = harness({ catalog: fakeCatalog(rows), tmdb: fakeTmdb({ '/tv/1396': () => detail }) });
+  const meta = await h.service.getTitleMeta({ vodId: '100', title: 'Breaking Bad (English)', year: '2008', kind: 'series' });
+  const ids = meta.similar.map((s) => s.id);
+  assert.equal(ids.includes('800'), false, 'tv id must not hit a movie row with the same tmdb_id');
+  assert.ok(ids.includes('200'), 'falls through to the title+year match on the series row');
+  assert.equal(ids.includes('801'), false, 'tv candidate must not match a same-titled movie row');
+  assert.equal(ids.includes('802'), false, 'movie id must not hit a series row with the same tmdb_id');
+  assert.ok(ids.includes('803'), 'rows without a movie/series kind are still matched by tmdb_id');
   h.cache.close();
 });
 
@@ -431,6 +471,45 @@ test('a stored catalog tmdb_id is preferred when it appears in the search result
   const h = harness({ catalog: fakeCatalog(rows), tmdb: fakeTmdb({ '/movie/1001': () => ({ ...HEAT_DETAIL, id: 1001, release_date: '1986-03-07' }) }) });
   const meta = await h.service.getTitleMeta({ vodId: '900', title: 'Heat (English)', year: null, kind: 'movie' });
   assert.equal(meta.tmdbId, 1001);
+  h.cache.close();
+});
+
+test('a stored catalog tmdb_id is ignored when the hinted result is neither near-exact nor year-plausible', async () => {
+  const rows = catalogRows();
+  rows.find((r) => r.id === '900').tmdb_id = 2002; // wrong id written earlier by another matcher
+  const search = [...HEAT_SEARCH, { id: 2002, title: 'Completely Different', release_date: '1970-01-01', popularity: 99 }];
+  const h = harness({ catalog: fakeCatalog(rows), tmdb: fakeTmdb({ '/search/movie': () => ({ results: search }) }) });
+  const meta = await h.service.getTitleMeta({ vodId: '900', title: 'Heat (English)', year: '1995', kind: 'movie' });
+  assert.equal(meta.tmdbId, 949, 'title-matcher result wins over an implausible hint');
+  assert.equal(h.catalog.matchWrites[0].tmdb_id, 949, 'the corrected id is written back');
+  h.cache.close();
+});
+
+test('kind:auto prefers movie for movie categories but falls back to tv when movie has no match', async () => {
+  const h = harness();
+  const meta = await h.service.getTitleMeta({ vodId: '100', title: 'Breaking Bad (English)', year: '2008', kind: 'auto', category: 'ENGLISH | LATEST MOVIES' });
+  assert.equal(meta.found, true);
+  assert.equal(meta.kind, 'series');
+  const searches = h.tmdb.calls.filter((c) => c.path.startsWith('/search/')).map((c) => c.path);
+  assert.equal(searches[0], '/search/movie');
+  assert.ok(searches.includes('/search/tv'));
+  h.cache.close();
+});
+
+test('explicit kind falls back to the other media type (returned kind may differ from the requested one)', async () => {
+  const h = harness();
+  const meta = await h.service.getTitleMeta({ vodId: '100', title: 'Breaking Bad (English)', year: '2008', kind: 'movie' });
+  assert.equal(meta.found, true);
+  assert.equal(meta.kind, 'series');
+  assert.equal(meta.tmdbId, 1396);
+  h.cache.close();
+});
+
+test('series: Specials (season 0) is kept only when no regular season exists', async () => {
+  const detail = { ...BREAKING_BAD_DETAIL, seasons: [{ season_number: 0, name: 'Specials', episode_count: 3, poster_path: null, air_date: '2009-02-17' }] };
+  const h = harness({ tmdb: fakeTmdb({ '/tv/1396': () => detail }) });
+  const meta = await h.service.getTitleMeta({ vodId: '100', title: 'Breaking Bad (English)', year: '2008', kind: 'series' });
+  assert.deepEqual(meta.seasons, [{ number: 0, name: 'Specials', episodeCount: 3, poster: null, airDate: '2009-02-17' }]);
   h.cache.close();
 });
 
@@ -554,6 +633,24 @@ test('TMDB error with a stale cache row → serves the stale payload', async () 
   assert.equal(stale.found, true);
   assert.equal(stale.tmdbId, fresh.tmdbId);
   assert.deepEqual(stale.similar, fresh.similar);
+  h.cache.close();
+});
+
+test('TMDB error with only a stale no_match row → tmdb_error (stale miss is not re-served), row left untouched', async () => {
+  const h = harness();
+  const args = { vodId: '501', title: 'Filler One (English)', year: '2020', kind: 'series' };
+  assert.deepEqual(await h.service.getTitleMeta(args), { found: false, reason: 'no_match' });
+  const missRow = h.cache.get(titleKey('501'));
+  h.advance(NOT_FOUND_TTL_MS + 1);
+  const broken = fakeTmdb({ '/search/tv': () => new Error('down'), '/search/movie': () => null });
+  const service = createTitleMetaService({
+    tmdbGet: broken.tmdbGet, tmdbConfigured: () => true, catalog: h.catalog, cache: h.cache,
+    logger: { log() {}, warn() {}, error() {} }
+  });
+  assert.deepEqual(await service.getTitleMeta(args), { found: false, reason: 'tmdb_error' });
+  const after = h.cache.get(titleKey('501'));
+  assert.equal(after.fetchedAt, missRow.fetchedAt, 'tmdb_error is never cached — the old miss row is untouched');
+  assert.deepEqual(after.payload, { found: false, reason: 'no_match' });
   h.cache.close();
 });
 

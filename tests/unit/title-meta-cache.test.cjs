@@ -12,9 +12,17 @@ const {
   NOT_FOUND_TTL_MS
 } = require('../../services/title-meta-cache.js');
 
+const tempDirs = [];
+
 function tempDbPath() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'title-meta-')), 'meta.db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'title-meta-'));
+  tempDirs.push(dir);
+  return path.join(dir, 'meta.db');
 }
+
+test.after(() => {
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 function harness() {
   let current = 1_700_000_000_000;
