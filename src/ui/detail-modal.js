@@ -26,7 +26,7 @@ import {
   pickNextUpEpisode,
   pickNextUpSeason,
   playButtonLabel,
-  progressPercent
+  progressBarWidth
 } from '../utils/detail-meta.js';
 
 const NOT_A_SERIES_RE = /not a series/i;
@@ -35,6 +35,13 @@ const PROXY_URL_RE = /^(?:\/api\/image\?|data:|blob:)/;
 const TRAILER_EMBED_BASE = 'https://www.youtube-nocookie.com/embed/';
 const BLANK_PAGE = 'about:blank';
 const MAX_SIMILAR = 12;
+/** Deep-link placeholders main.js may hand over before the portal record resolves. */
+const PLACEHOLDER_NAME_RE = /^\s*(?:loading(?:…|\.{3})?)?\s*$/i;
+const NBSP = '\u00a0';
+const UNKNOWN_TITLE = 'Unknown title';
+const LOADING_TITLE_HINT = 'Loading title…';
+const TRAILER_LABEL = '▶︎ Trailer';
+const TRAILER_STOP_LABEL = '■ Stop trailer';
 
 function make(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -87,6 +94,27 @@ function errorMessage(error) {
   return String(error.message || error.error || '');
 }
 
+/** True for '', whitespace and the 'Loading…' placeholder — no usable portal name. */
+function isPlaceholderName(name) {
+  return PLACEHOLDER_NAME_RE.test(String(name == null ? '' : name));
+}
+
+/**
+ * True while main.js is still resolving the portal record for a deep link
+ * (`{ id, name: '', __unresolved: true }`): My List / watched must not be
+ * written against a half-known item.
+ */
+function isUnresolvedItem(item) {
+  return !!(item && item.__unresolved === true);
+}
+
+/** Reset a scroll container to the top (scrollTo when available, else scrollTop). */
+function scrollToTop(node) {
+  if (!node) return;
+  if (typeof node.scrollTo === 'function') node.scrollTo(0, 0);
+  else node.scrollTop = 0;
+}
+
 class DetailModal {
   constructor({ root, documentRef, imageUrl, callbacks }) {
     this.root = root;
@@ -99,8 +127,10 @@ class DetailModal {
     this.kind = 'movie';
     this.kindOption = 'auto';
     this.portalTitle = '';
+    this.metaTitle = '';
     this.portalPoster = '';
     this.trailerKey = '';
+    this.trailerPlaying = false;
     this.seasons = [];
     this.seasonCache = new Map();
     this.currentSeason = null;
@@ -199,14 +229,30 @@ class DetailModal {
     watched.setAttribute('aria-pressed', 'false');
     watched.setAttribute('title', 'Mark as watched');
     watched.addEventListener('click', () => this.toggleWatched());
-    const trailer = make(doc, 'button', 'dm-icon-btn dm-trailer', '▶︎ Trailer');
+    const trailer = make(doc, 'button', 'dm-icon-btn dm-trailer', TRAILER_LABEL);
     trailer.setAttribute('type', 'button');
     trailer.setAttribute('title', 'Trailer');
+    trailer.setAttribute('aria-pressed', 'false');
     trailer.hidden = true;
-    trailer.addEventListener('click', () => this.playTrailer());
+    trailer.addEventListener('click', () => this.toggleTrailer());
     actions.append(play, list, watched, trailer);
     heroContent.append(title, actions);
-    hero.append(heroImg, heroShade, heroContent);
+
+    // Trailer embed lives in the hero box (Netflix plays it where the
+    // backdrop was). DOM order puts it after the action row so Tab reaches
+    // "Stop trailer" before the player; z-index keeps the content on top.
+    const trailerFrame = make(doc, 'div', 'dm-trailer-frame');
+    trailerFrame.hidden = true;
+    const iframe = make(doc, 'iframe');
+    iframe.setAttribute('title', 'Trailer');
+    iframe.setAttribute('allow', 'autoplay; encrypted-media; fullscreen');
+    iframe.setAttribute('allowfullscreen', '');
+    iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    // Bottom gradient so title + buttons stay legible over the video; it
+    // never catches pointer events, so YouTube's own controls keep working.
+    const trailerScrim = make(doc, 'div', 'dm-trailer-scrim');
+    trailerFrame.append(iframe, trailerScrim);
+    hero.append(heroImg, heroShade, heroContent, trailerFrame);
 
     // Body: two columns — overview | cast/genres/category.
     const body = make(doc, 'div', 'dm-body');
@@ -251,20 +297,11 @@ class DetailModal {
     similarGrid.addEventListener('click', (event) => this.onSimilarClick(event));
     similar.append(similarTitle, similarGrid);
 
-    // Trailer embed.
-    const trailerFrame = make(doc, 'div', 'dm-trailer-frame');
-    trailerFrame.hidden = true;
-    const iframe = make(doc, 'iframe');
-    iframe.setAttribute('title', 'Trailer');
-    iframe.setAttribute('allow', 'autoplay; encrypted-media');
-    iframe.setAttribute('allowfullscreen', '');
-    trailerFrame.appendChild(iframe);
-
-    panel.append(closeBtn, hero, body, episodes, similar, trailerFrame);
+    panel.append(closeBtn, hero, body, episodes, similar);
     root.append(backdrop, panel);
 
     this.el = {
-      panel, closeBtn, heroImg, title, play, list, watched, trailer,
+      panel, closeBtn, hero, heroImg, title, play, list, watched, trailer,
       meta, genres, tagline, overview, progress, progressFill, progressLeft, side,
       episodes, seasonSelect, episodeList, episodesEmpty, similar, similarGrid, trailerFrame, iframe
     };
@@ -294,8 +331,8 @@ class DetailModal {
       if (this.doc.body && this.doc.body.classList) this.doc.body.classList.add('dm-open');
       this.doc.addEventListener('keydown', this.onKeydown, true);
     }
-    this.root.scrollTop = 0;
-    this.el.panel.scrollTop = 0;
+    scrollToTop(this.root);
+    scrollToTop(this.el.panel);
     if (typeof this.el.panel.focus === 'function') this.el.panel.focus();
 
     try {
@@ -323,8 +360,43 @@ class DetailModal {
     return this.opened;
   }
 
+  isTrailerPlaying() {
+    return this.opened && this.trailerPlaying;
+  }
+
+  /**
+   * Escape semantics for callers that route the key themselves (main.js
+   * `handleEscape()` / router back): a playing trailer is stopped first, the
+   * next call closes the modal. Returns true when the key was consumed.
+   */
+  handleEscape() {
+    if (!this.opened) return false;
+    if (this.trailerPlaying) {
+      this.stopTrailer();
+      if (typeof this.el.trailer.focus === 'function' && !this.el.trailer.hidden) this.el.trailer.focus();
+      return true;
+    }
+    this.close();
+    return true;
+  }
+
+  /**
+   * Re-read My List / watched for the current item. While the item is still
+   * unresolved (deep link without a portal record) both buttons are disabled
+   * and claim no state; a later open() with the resolved record lifts that.
+   */
   refreshListState() {
     if (!this.item) return;
+    const unresolved = isUnresolvedItem(this.item);
+    this.el.list.disabled = unresolved;
+    this.el.watched.disabled = unresolved;
+    if (unresolved) {
+      this.setListState(false);
+      this.setWatchedState(false);
+      this.el.list.setAttribute('title', LOADING_TITLE_HINT);
+      this.el.watched.setAttribute('title', LOADING_TITLE_HINT);
+      return;
+    }
     this.setListState(!!this.call('isInMyList', this.item));
     this.setWatchedState(!!this.call('isWatched', this.item));
   }
@@ -332,6 +404,7 @@ class DetailModal {
   resetState() {
     this.kind = this.kindOption === 'series' ? 'series' : 'movie';
     this.trailerKey = '';
+    this.metaTitle = '';
     this.seasons = [];
     this.seasonCache = new Map();
     this.currentSeason = null;
@@ -357,10 +430,45 @@ class DetailModal {
 
   // -------------------------------------------------------------- rendering
 
+  /**
+   * Heading text. With no portal name (deep link still resolving) a skeleton
+   * bar holds the line height until `/meta` supplies `meta.title`.
+   */
+  setTitle(text) {
+    const title = this.el.title;
+    const value = String(text == null ? '' : text).trim();
+    if (value) {
+      title.classList.remove('is-skeleton');
+      title.textContent = value;
+    } else {
+      title.classList.add('is-skeleton');
+      title.textContent = NBSP;
+    }
+  }
+
+  /** The heading currently on screen, '' while the skeleton shows. */
+  displayTitle() {
+    return this.portalTitle || this.metaTitle || '';
+  }
+
+  /**
+   * Item handed to onPlay / onPlayEpisode. Normally the portal record itself
+   * (same reference — main.js compares ids and hydrates by it). When the
+   * portal name is missing, a copy carrying the TMDB title so the player
+   * chrome and Continue Watching get a real name instead of ''.
+   */
+  playableItem() {
+    const item = this.item;
+    if (!item || !isPlaceholderName(item.name)) return item;
+    const name = this.metaTitle || '';
+    return name ? { ...item, name } : item;
+  }
+
   renderPortal(item) {
-    const tags = parseTitleTags(item.name);
-    this.portalTitle = tags.title || String(item.name || '');
-    this.el.title.textContent = this.portalTitle;
+    const hasName = !isPlaceholderName(item.name);
+    const tags = hasName ? parseTitleTags(item.name) : { title: '', language: '', quality: '' };
+    this.portalTitle = hasName ? (tags.title || String(item.name || '')) : '';
+    this.setTitle(this.portalTitle);
     this.el.overview.textContent = String(item.description || item.overview || item.plot || '');
 
     const quality = tags.quality || (item.hd === 1 || item.hd === '1' || item.hd === true ? 'HD' : '');
@@ -443,7 +551,7 @@ class DetailModal {
     const show = isInProgressPlayback(progress);
     this.el.progress.hidden = !show;
     if (!show) return;
-    this.el.progressFill.style.width = `${progressPercent(progress)}%`;
+    this.el.progressFill.style.width = `${progressBarWidth(progress)}%`;
     this.el.progressLeft.textContent = formatTimeLeft(progress);
   }
 
@@ -496,21 +604,44 @@ class DetailModal {
       .then((meta) => {
         if (this.isStale(token)) return;
         if (meta && typeof meta === 'object' && meta.found !== false) this.applyMeta(meta);
+        this.settleTitle();
         if (!this.seasonsRequested && this.kindOption === 'auto' && meta && meta.kind === 'series') {
           this.loadSeasons(item, token);
         }
       })
       .catch((error) => {
         if (this.isStale(token)) return;
+        this.settleTitle();
         console.warn('[detail-modal] fetchMeta failed', errorMessage(error));
       });
   }
 
+  /** Once /meta has answered (or failed) the skeleton must not shimmer forever. */
+  settleTitle() {
+    if (!this.displayTitle()) this.setTitle(UNKNOWN_TITLE);
+  }
+
   applyMeta(meta) {
     const item = this.item;
-    if (meta.backdrop) this.setHeroImage(this.resolveImage(meta.backdrop, 'backdrop'), false);
-    if (meta.title && firstWord(meta.title) === firstWord(this.portalTitle)) {
-      this.el.title.textContent = String(meta.title);
+    if (meta.backdrop) {
+      this.setHeroImage(this.resolveImage(meta.backdrop, 'backdrop'), false);
+    } else if (meta.poster && !this.portalPoster) {
+      // No backdrop and no portal artwork (unresolved deep link): the TMDB
+      // poster becomes the blurred portrait hero, like a portal poster would.
+      this.portalPoster = this.resolveImage(meta.poster, 'poster');
+      this.setHeroImage(this.portalPoster, true);
+    }
+    if (meta.title) {
+      this.metaTitle = String(meta.title);
+      // Replace the heading when the portal gave us nothing, or when TMDB's
+      // title is plainly the same work (first word matches) — never swap in
+      // an unrelated match over a real portal name.
+      if (!this.portalTitle) {
+        this.portalTitle = this.metaTitle;
+        this.setTitle(this.metaTitle);
+      } else if (firstWord(this.metaTitle) === firstWord(this.portalTitle)) {
+        this.setTitle(this.metaTitle);
+      }
     }
     if (meta.tagline) {
       this.el.tagline.textContent = String(meta.tagline);
@@ -698,7 +829,9 @@ class DetailModal {
     rows.forEach((episode) => {
       const tmdb = episode.tmdb || null;
       const progress = this.progressMap[String(episode.id)] || null;
-      const pct = progressPercent(progress);
+      // 0 hides the bar; in-progress entries never draw thinner than 2 %,
+      // so the sliver and the "Resume S1:E2" label agree.
+      const pct = progressBarWidth(progress);
 
       const row = make(this.doc, 'li', 'dm-episode');
       row.setAttribute('data-episode-id', String(episode.id));
@@ -739,7 +872,7 @@ class DetailModal {
     if (this.kind === 'series' && this.seasonsLoaded) {
       const nextUp = this.nextUp();
       if (nextUp && nextUp.episode) {
-        this.call('onPlayEpisode', this.item, nextUp.season, nextUp.episode, { resume: !!nextUp.resume });
+        this.call('onPlayEpisode', this.playableItem(), nextUp.season, nextUp.episode, { resume: !!nextUp.resume });
       } else {
         // Seasons are known but hold no playable episode: never hand the
         // series id to the movie player.
@@ -750,7 +883,7 @@ class DetailModal {
     // Movie — or a series whose seasons could not be loaded, which main.js
     // resolves through its own series probe.
     const progress = this.call('getMovieProgress', this.item);
-    this.call('onPlay', this.item, { resume: !!isInProgressPlayback(progress) });
+    this.call('onPlay', this.playableItem(), { resume: !!isInProgressPlayback(progress) });
   }
 
   playEpisodeRow(row) {
@@ -760,7 +893,7 @@ class DetailModal {
     const episode = episodes.find((candidate) => String(candidate.id) === id);
     if (!episode) return;
     const progress = this.progressMap[String(episode.id)] || null;
-    this.call('onPlayEpisode', this.item, this.currentSeason, episode, { resume: !!isInProgressPlayback(progress) });
+    this.call('onPlayEpisode', this.playableItem(), this.currentSeason, episode, { resume: !!isInProgressPlayback(progress) });
   }
 
   onEpisodeListClick(event) {
@@ -793,7 +926,9 @@ class DetailModal {
 
   toggleList() {
     const item = this.item;
-    if (!item) return;
+    // Unresolved deep links: the button is disabled, but a programmatic click
+    // must not write a nameless entry either.
+    if (!item || isUnresolvedItem(item) || this.el.list.disabled) return;
     const result = this.call('toggleMyList', item);
     const apply = (value) => {
       const on = typeof value === 'boolean' ? value : !!this.call('isInMyList', item);
@@ -806,7 +941,7 @@ class DetailModal {
 
   toggleWatched() {
     const item = this.item;
-    if (!item) return;
+    if (!item || isUnresolvedItem(item) || this.el.watched.disabled) return;
     const result = this.call('toggleWatched', item);
     const apply = (value) => {
       const on = typeof value === 'boolean' ? value : !!this.call('isWatched', item);
@@ -817,29 +952,61 @@ class DetailModal {
     else apply(result);
   }
 
-  playTrailer() {
-    if (!this.trailerKey) return;
-    const frame = this.el.trailerFrame;
-    this.el.iframe.src = `${TRAILER_EMBED_BASE}${encodeURIComponent(this.trailerKey)}?autoplay=1&rel=0`;
-    frame.hidden = false;
-    if (typeof frame.scrollIntoView === 'function') frame.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  /** `.dm-trailer` click: start when idle, stop when playing. */
+  toggleTrailer() {
+    if (this.trailerPlaying) this.stopTrailer();
+    else this.playTrailer();
   }
 
+  /**
+   * Mount the YouTube embed over the hero backdrop. The panel (and the
+   * overlay, which is the real scroller — see .dm-root in detail-modal.css)
+   * jump to the top so the video is in view; `.is-trailer-playing` hides the
+   * backdrop + shade and lets clicks through the hero content wrapper.
+   */
+  playTrailer() {
+    if (!this.trailerKey) return;
+    this.el.iframe.src = `${TRAILER_EMBED_BASE}${encodeURIComponent(this.trailerKey)}?autoplay=1&rel=0`;
+    this.el.trailerFrame.hidden = false;
+    this.el.hero.classList.add('is-trailer-playing');
+    this.trailerPlaying = true;
+    this.setTrailerButton(true);
+    scrollToTop(this.el.panel);
+    scrollToTop(this.root);
+  }
+
+  /** Unload the embed and restore the backdrop. Safe to call when idle. */
   stopTrailer() {
     // about:blank (not '') — an empty src would load the app itself in the frame.
     this.el.iframe.src = BLANK_PAGE;
     this.el.trailerFrame.hidden = true;
+    this.el.hero.classList.remove('is-trailer-playing');
+    this.trailerPlaying = false;
+    this.setTrailerButton(false);
+  }
+
+  setTrailerButton(playing) {
+    const btn = this.el.trailer;
+    btn.textContent = playing ? TRAILER_STOP_LABEL : TRAILER_LABEL;
+    btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    btn.setAttribute('title', playing ? 'Stop trailer' : 'Trailer');
   }
 
   // ---------------------------------------------------------------- keyboard
 
+  /**
+   * Document capture-phase handler (registered in open()). It runs before
+   * main.js's bubble-phase `handleAppKeydown`, and Escape is stopped here so
+   * the app never sees it while the modal is open: first Escape stops a
+   * playing trailer, the next one closes the modal.
+   */
   handleKeydown(event) {
     if (!this.opened || !event) return;
     if (event.key === 'Escape' || event.key === 'Esc') {
       event.preventDefault();
       event.stopPropagation();
       if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
-      this.close();
+      this.handleEscape();
       return;
     }
     if (event.key === 'Tab') this.trapFocus(event);
@@ -903,6 +1070,8 @@ export function createDetailModal({ root, documentRef = document, imageUrl, call
     open: (item, options) => modal.open(item, options),
     close: () => modal.close(),
     isOpen: () => modal.isOpen(),
+    isTrailerPlaying: () => modal.isTrailerPlaying(),
+    handleEscape: () => modal.handleEscape(),
     refreshListState: () => modal.refreshListState()
   };
 }

@@ -149,6 +149,13 @@ body.dm-open {
     background: linear-gradient(0deg, #181818 0%, rgba(24, 24, 24, 0) 60%);
 }
 
+/* Portrait fallback (series with no TMDB backdrop): the blurred poster is
+   busier and brighter behind the heading than a real backdrop, so the shade
+   darkens the whole box a little and the bottom band more. */
+.dm-hero-img.is-portrait + .dm-hero-shade {
+    background: linear-gradient(0deg, #181818 0%, rgba(24, 24, 24, 0.72) 40%, rgba(24, 24, 24, 0.18) 100%);
+}
+
 .dm-hero-content {
     position: absolute;
     left: 48px;
@@ -726,12 +733,16 @@ body.dm-open {
 
 /* -------------------------------------------------------------- trailer */
 
+/* The embed takes over the hero box (same 16:9 frame as .dm-hero-img). It
+   stacks above the backdrop/shade (z-index 1) and below .dm-hero-content
+   (z-index 2), so title + buttons stay overlaid Netflix-style. */
 .dm-trailer-frame {
-    position: relative;
-    margin: 0 48px 32px;
-    height: 0;
-    padding-bottom: 46.5%;
-    border-radius: 6px;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
     background: #000;
     overflow: hidden;
 }
@@ -747,6 +758,69 @@ body.dm-open {
     width: 100%;
     height: 100%;
     border: 0;
+}
+
+/* Bottom-left gradient so the heading and action row read over the video.
+   Click-through: YouTube's own controls under it keep working. */
+.dm-trailer-scrim {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 55%;
+    pointer-events: none;
+    background: linear-gradient(0deg, rgba(24, 24, 24, 0.92) 0%, rgba(24, 24, 24, 0.55) 40%, rgba(24, 24, 24, 0) 100%);
+}
+
+/* While playing: backdrop + shade out of the way, hero content lets clicks
+   through to the player except on the controls themselves. */
+.dm-hero.is-trailer-playing .dm-hero-img {
+    visibility: hidden;
+}
+
+.dm-hero.is-trailer-playing .dm-hero-shade {
+    visibility: hidden;
+}
+
+.dm-hero.is-trailer-playing .dm-hero-content {
+    pointer-events: none;
+}
+
+.dm-hero.is-trailer-playing .dm-actions > * {
+    pointer-events: auto;
+}
+
+.dm-hero.is-trailer-playing .dm-title {
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+}
+
+/* ------------------------------------------------------- title skeleton */
+
+/* Deep links opened by id may arrive without a portal name: a shimmering bar
+   holds the heading height until /meta supplies the title (D-7). */
+.dm-title.is-skeleton {
+    display: block;
+    width: 40%;
+    max-width: 320px;
+    min-height: 1em;
+    color: transparent;
+    text-shadow: none;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.16);
+    background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.18) 50%, rgba(255, 255, 255, 0) 100%);
+    background-size: 200% 100%;
+    animation: dm-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes dm-shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dm-title.is-skeleton {
+        animation: none;
+    }
 }
 
 /* --------------------------------------------------------------- mobile */
@@ -817,8 +891,20 @@ body.dm-open {
         gap: 10px;
     }
 
-    .dm-trailer-frame {
-        margin: 0 16px 24px;
+    /* The phone hero is 4:3; a playing trailer switches the box to 16:9 so
+       the embed is not letterboxed. */
+    .dm-hero.is-trailer-playing {
         padding-bottom: 56.25%;
+    }
+
+    @supports (aspect-ratio: 16 / 9) {
+        .dm-hero.is-trailer-playing {
+            padding-bottom: 0;
+            aspect-ratio: 16 / 9;
+        }
+    }
+
+    .dm-trailer-scrim {
+        height: 70%;
     }
 }

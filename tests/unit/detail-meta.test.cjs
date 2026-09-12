@@ -59,6 +59,19 @@ test('progressPercent and formatTimeLeft are defensive', async () => {
   assert.equal(formatTimeLeft(null), '');
 });
 
+test('progressBarWidth agrees with the Resume threshold and never renders an invisible sliver', async () => {
+  const { progressBarWidth } = await load();
+  assert.equal(progressBarWidth(null), 0);
+  assert.equal(progressBarWidth({ position: 0, duration: 3000 }), 0);
+  assert.equal(progressBarWidth({ position: 5, duration: 3000 }), 0, 'exactly 5 s is not "in progress" (watch-status.js)');
+  assert.equal(progressBarWidth({ position: 12.98, duration: 3276 }), 2, 'rounds to 0% but is resumable → 2% floor');
+  assert.equal(progressBarWidth({ position: 40, duration: 3276 }), 2, '1% → floor');
+  assert.equal(progressBarWidth({ position: 900, duration: 3000 }), 30);
+  assert.equal(progressBarWidth({ position: 2990, duration: 3000 }), 100, 'complete entries keep their real width');
+  assert.equal(progressBarWidth({ position: 2700, duration: 3000 }), 90);
+  assert.equal(progressBarWidth({ position: 30 }), 2, 'unknown duration but resumable → floor');
+});
+
 test('pickNextUpEpisode prefers the latest in-progress episode', async () => {
   const { pickNextUpEpisode } = await load();
   const seasons = [{ id: 's2', season_number: 2 }, { id: 's1', season_number: 1 }];

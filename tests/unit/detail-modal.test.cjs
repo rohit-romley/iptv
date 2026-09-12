@@ -355,10 +355,270 @@ test('TMDB patch applies backdrop, genres, tagline, meta line, cast, trailer and
   const frame = h.root.querySelector('.dm-trailer-frame');
   assert.equal(frame.hidden, false);
   assert.equal(frame.querySelector('iframe').src, 'https://www.youtube-nocookie.com/embed/n9xhJrPXop4?autoplay=1&rel=0');
-  assert.equal(frame.scrollIntoViewCalls, 1);
   modal.close();
   assert.equal(frame.querySelector('iframe').src, 'about:blank');
   assert.equal(frame.hidden, true);
+});
+
+test('D-8: the trailer plays inside .dm-hero, toggles via the button and stops on close / open-other / Escape', async () => {
+  const h = makeHarness({ fetchMeta: async () => MOVIE_META });
+  const modal = await createModal(h);
+  assert.equal(typeof modal.isTrailerPlaying, 'function');
+  assert.equal(typeof modal.handleEscape, 'function');
+  modal.open(MOVIE);
+  await settle();
+
+  const hero = h.root.querySelector('.dm-hero');
+  const frame = hero.querySelector('.dm-trailer-frame');
+  assert.ok(frame, 'the trailer frame is mounted inside the hero');
+  assert.equal(frame.parentNode, hero);
+  assert.equal(h.root.querySelector('.dm-body .dm-trailer-frame'), null);
+  assert.ok(frame.querySelector('.dm-trailer-scrim'), 'legibility scrim sits above the video');
+  const iframe = frame.querySelector('iframe');
+  assert.equal(iframe.getAttribute('title'), 'Trailer');
+  assert.equal(iframe.getAttribute('allow'), 'autoplay; encrypted-media; fullscreen');
+  assert.equal(iframe.getAttribute('referrerpolicy'), 'strict-origin-when-cross-origin');
+  assert.equal(hero.classList.contains('is-trailer-playing'), false);
+  assert.equal(modal.isTrailerPlaying(), false);
+
+  const button = h.root.querySelector('.dm-trailer');
+  assert.equal(button.textContent, '▶︎ Trailer');
+  assert.equal(button.getAttribute('aria-pressed'), 'false');
+
+  // Start: iframe src, hero state class, button toggles, panel/overlay scrolled to the top.
+  h.root.scrollTop = 640;
+  h.root.querySelector('.dm-panel').scrollTop = 320;
+  button.click();
+  assert.equal(modal.isTrailerPlaying(), true);
+  assert.equal(frame.hidden, false);
+  assert.equal(iframe.src, 'https://www.youtube-nocookie.com/embed/n9xhJrPXop4?autoplay=1&rel=0');
+  assert.ok(hero.classList.contains('is-trailer-playing'));
+  assert.equal(button.textContent, '■ Stop trailer');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.root.scrollTop, 0, 'overlay scroller reset');
+  assert.equal(h.root.querySelector('.dm-panel').scrollTop, 0, 'panel scroller reset');
+  assert.equal(h.root.querySelector('.dm-hero-img').src, MOVIE_META.backdrop, 'backdrop kept for restore');
+
+  // Toggle off via the same button.
+  button.click();
+  assert.equal(modal.isTrailerPlaying(), false);
+  assert.equal(frame.hidden, true);
+  assert.equal(iframe.src, 'about:blank');
+  assert.equal(hero.classList.contains('is-trailer-playing'), false);
+  assert.equal(button.textContent, '▶︎ Trailer');
+  assert.equal(button.getAttribute('aria-pressed'), 'false');
+
+  // Escape while playing stops the trailer only; the second Escape closes.
+  button.click();
+  assert.equal(modal.isTrailerPlaying(), true);
+  const escOne = makeEvent('keydown', { key: 'Escape', target: h.root.querySelector('.dm-panel') });
+  h.doc.dispatchEvent(escOne);
+  assert.equal(escOne._stopped, true, 'consumed before the app handler');
+  assert.equal(escOne.defaultPrevented, true);
+  assert.equal(modal.isTrailerPlaying(), false);
+  assert.equal(modal.isOpen(), true, 'modal stays open');
+  assert.equal(h.doc.activeElement, button, 'focus returns to the trailer button');
+  assert.equal(callNames(h.calls, 'onClose').length, 0);
+  const escTwo = makeEvent('keydown', { key: 'Escape', target: h.root.querySelector('.dm-panel') });
+  h.doc.dispatchEvent(escTwo);
+  assert.equal(modal.isOpen(), false);
+  assert.equal(callNames(h.calls, 'onClose').length, 1);
+
+  // handleEscape() mirrors the key handler for callers that route Escape themselves.
+  modal.open(MOVIE);
+  await settle();
+  h.root.querySelector('.dm-trailer').click();
+  assert.equal(modal.handleEscape(), true);
+  assert.equal(modal.isTrailerPlaying(), false);
+  assert.equal(modal.isOpen(), true);
+  assert.equal(modal.handleEscape(), true);
+  assert.equal(modal.isOpen(), false);
+  assert.equal(modal.handleEscape(), false, 'nothing to consume when closed');
+
+  // Opening another title (More like this) while playing stops the trailer.
+  modal.open(MOVIE);
+  await settle();
+  h.root.querySelector('.dm-trailer').click();
+  assert.equal(modal.isTrailerPlaying(), true);
+  modal.open(SERIES);
+  assert.equal(modal.isTrailerPlaying(), false);
+  assert.equal(frame.hidden, true);
+  assert.equal(iframe.src, 'about:blank');
+  assert.equal(hero.classList.contains('is-trailer-playing'), false);
+  assert.equal(h.root.querySelector('.dm-trailer').hidden, true, 'no trailer key yet for the new title');
+  assert.equal(h.root.querySelector('.dm-trailer').getAttribute('aria-pressed'), 'false');
+
+  // close() while playing clears the frame too.
+  modal.close();
+  modal.open(MOVIE);
+  await settle();
+  h.root.querySelector('.dm-trailer').click();
+  modal.close();
+  assert.equal(modal.isTrailerPlaying(), false);
+  assert.equal(iframe.src, 'about:blank');
+  assert.equal(hero.classList.contains('is-trailer-playing'), false);
+});
+
+test('D-7: an unresolved item renders a title skeleton, fills it from meta, guards list/watched and names the played item', async () => {
+  const UNRESOLVED = { id: '100', name: '', __unresolved: true, type: 'vod' };
+  const META = { ...MOVIE_META, backdrop: null, poster: '/api/image?url=poster' };
+  let resolveMeta;
+  const h = makeHarness({
+    fetchMeta: () => new Promise((resolve) => { resolveMeta = resolve; }),
+    isInMyList: () => true,
+    isWatched: () => true
+  });
+  const modal = await createModal(h);
+  modal.open(UNRESOLVED);
+
+  const title = h.root.querySelector('#dm-title');
+  assert.notEqual(title.textContent, '', 'title box keeps its height');
+  assert.equal(title.textContent.trim(), '');
+  assert.ok(title.classList.contains('is-skeleton'));
+  const list = h.root.querySelector('.dm-list');
+  const watched = h.root.querySelector('.dm-watched');
+  assert.equal(list.disabled, true);
+  assert.equal(watched.disabled, true);
+  assert.equal(list.getAttribute('title'), 'Loading title…');
+  assert.equal(watched.getAttribute('title'), 'Loading title…');
+  assert.equal(list.getAttribute('aria-pressed'), 'false', 'no list state claimed while unresolved');
+  assert.equal(watched.getAttribute('aria-pressed'), 'false');
+  list.click();
+  watched.click();
+  assert.equal(callNames(h.calls, 'toggleMyList').length, 0);
+  assert.equal(callNames(h.calls, 'toggleWatched').length, 0);
+  assert.equal(callNames(h.calls, 'showToast').length, 0);
+  assert.equal(h.root.querySelector('.dm-hero-img').classList.contains('is-empty'), true, 'no poster yet');
+
+  // Play still works before meta arrives (playback only needs the id).
+  const play = h.root.querySelector('.dm-play');
+  assert.equal(play.disabled, false);
+  play.click();
+  let plays = callNames(h.calls, 'onPlay');
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0][1].id, '100');
+  assert.equal(plays[0][1].name, '');
+
+  // Meta arrives: title, hero poster, and the played item carries the TMDB name.
+  resolveMeta(META);
+  await settle();
+  assert.equal(title.textContent, 'Dune');
+  assert.equal(title.classList.contains('is-skeleton'), false);
+  const hero = h.root.querySelector('.dm-hero-img');
+  assert.equal(hero.src, '/api/image?url=poster', 'meta.poster fills the hero when there is no backdrop');
+  assert.ok(hero.classList.contains('is-portrait'));
+  play.click();
+  plays = callNames(h.calls, 'onPlay');
+  assert.equal(plays.length, 2);
+  assert.equal(plays[1][1].id, '100');
+  assert.equal(plays[1][1].name, 'Dune');
+  assert.equal(plays[1][1].__unresolved, true, 'other fields pass through untouched');
+  assert.equal(list.disabled, true, 'still unresolved: list/watched stay guarded');
+
+  // main.js re-opens with the resolved record: same overlay stays up, guards lift, state reads through.
+  const onCloseBefore = callNames(h.calls, 'onClose').length;
+  modal.open({ ...MOVIE, id: '100' });
+  assert.equal(modal.isOpen(), true);
+  assert.equal(h.root.hidden, false);
+  assert.equal(callNames(h.calls, 'onClose').length, onCloseBefore, 'no close/reopen flash');
+  assert.equal(title.textContent, 'Dune');
+  assert.equal(list.disabled, false);
+  assert.equal(watched.disabled, false);
+  assert.equal(list.getAttribute('aria-pressed'), 'true');
+  assert.equal(list.getAttribute('title'), 'Remove from My List');
+  assert.equal(watched.getAttribute('title'), 'Mark as unwatched');
+  list.click();
+  assert.equal(callNames(h.calls, 'toggleMyList').length, 1);
+  play.click();
+  plays = callNames(h.calls, 'onPlay');
+  assert.equal(plays[2][1].name, 'Dune (English) (4K)', 'resolved portal item is passed through as-is');
+});
+
+test('D-7: a "Loading…" placeholder name is treated as empty and meta failure falls back to a readable title', async () => {
+  const h = makeHarness({ fetchMeta: async () => ({ found: false }) });
+  const modal = await createModal(h);
+  modal.open({ id: '7', name: 'Loading…', __unresolved: true });
+  const title = h.root.querySelector('#dm-title');
+  assert.ok(title.classList.contains('is-skeleton'));
+  assert.equal(title.textContent.trim(), '');
+  await settle();
+  assert.equal(title.classList.contains('is-skeleton'), false);
+  assert.equal(title.textContent, 'Unknown title');
+
+  // Whitespace-only names count as empty too; a rejected fetch also settles the skeleton.
+  const failing = makeHarness({ fetchMeta: async () => { throw new Error('offline'); } });
+  const m2 = await createModal(failing);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    m2.open({ id: '8', name: '   ' });
+    assert.ok(failing.root.querySelector('#dm-title').classList.contains('is-skeleton'));
+    await settle();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(failing.root.querySelector('#dm-title').textContent, 'Unknown title');
+  assert.equal(failing.root.querySelector('.dm-list').disabled, false, 'plain empty name without __unresolved is not guarded');
+});
+
+test('D-7: series play passes the meta-named item to onPlayEpisode when the portal name is empty', async () => {
+  const h = makeHarness({
+    fetchMeta: async () => SERIES_META,
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: async () => [{ id: 'e1', number: 1, name: 'Episode 1' }]
+  });
+  const modal = await createModal(h);
+  modal.open({ id: '200', name: '', __unresolved: true, category_name: 'ENGLISH | SERIES' });
+  await settle();
+  assert.equal(h.root.querySelector('#dm-title').textContent, 'Wentworth');
+  h.root.querySelector('.dm-play').click();
+  const plays = callNames(h.calls, 'onPlayEpisode');
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0][1].name, 'Wentworth');
+  assert.equal(plays[0][3].id, 'e1');
+});
+
+test('episode progress sliver: shown whenever the entry is in progress, never thinner than 2%', async () => {
+  const h = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: async () => [
+      { id: 'e1', number: 1, name: 'Episode 1' },
+      { id: 'e2', number: 2, name: 'Episode 2' },
+      { id: 'e3', number: 3, name: 'Episode 3' },
+      { id: 'e4', number: 4, name: 'Episode 4' }
+    ],
+    getEpisodeProgress: () => ({
+      e1: { position: 12.98, duration: 3276, timestamp: 9, season_number: 1, episode_number: 1 },
+      e2: { position: 3, duration: 60, timestamp: 1, season_number: 1, episode_number: 2 },
+      e3: { position: 900, duration: 3000, timestamp: 2, season_number: 1, episode_number: 3 },
+      e4: { position: 2990, duration: 3000, timestamp: 3, season_number: 1, episode_number: 4 }
+    })
+  });
+  const modal = await createModal(h);
+  modal.open(SERIES);
+  await settle();
+  const rows = h.root.querySelectorAll('.dm-episode');
+  const bars = rows.map((row) => row.querySelector('.dm-ep-progress'));
+  assert.equal(h.root.querySelector('.dm-play').textContent, '▶ Resume S1:E1');
+  assert.equal(bars[0].hidden, false, '13 s in shows a sliver, matching the Resume label');
+  assert.equal(bars[0].querySelector('span').style.width, '2%');
+  assert.equal(bars[1].hidden, true, 'under the 5 s threshold: not in progress, no bar');
+  assert.equal(bars[2].hidden, false);
+  assert.equal(bars[2].querySelector('span').style.width, '30%');
+  assert.equal(bars[3].hidden, false, 'completed episodes keep their full bar');
+  assert.equal(bars[3].querySelector('span').style.width, '100%');
+});
+
+test('movie progress bar uses the same 2% minimum as the episode sliver', async () => {
+  const h = makeHarness({ getMovieProgress: () => ({ position: 20, duration: 7200 }) });
+  const modal = await createModal(h);
+  modal.open(MOVIE);
+  const progress = h.root.querySelector('.dm-progress');
+  assert.equal(progress.hidden, false);
+  assert.equal(h.root.querySelector('.dm-play').textContent, '▶ Resume');
+  assert.equal(progress.querySelector('.dm-progress-bar span').style.width, '2%');
 });
 
 test('TMDB title only replaces the portal title when the first word matches', async () => {
@@ -607,13 +867,27 @@ test('More Like This posters sit in a 2:3 box (.dm-similar-poster) and the trail
   assert.equal(box.querySelector('img').src, '/api/image?url=%2Fs%2Farrival.jpg');
   assert.deepEqual(card.children.map((c) => c.className), ['dm-similar-poster', 'dm-similar-title', 'dm-similar-meta']);
 
-  h.root.querySelector('.dm-trailer').click();
+  // Hidden iframe is not a tab stop; once playing it sits between the action row and More Like This.
   const iframe = h.root.querySelector('.dm-trailer-frame iframe');
+  const trailerBtn = h.root.querySelector('.dm-trailer');
+  const lastCard = h.root.querySelectorAll('.dm-similar-card').pop();
+  lastCard.focus();
+  const wrapBefore = makeEvent('keydown', { key: 'Tab', shiftKey: false, target: lastCard });
+  h.doc.dispatchEvent(wrapBefore);
+  assert.equal(h.doc.activeElement, h.root.querySelector('.dm-close'));
+  trailerBtn.click();
   iframe.focus();
-  const tab = makeEvent('keydown', { key: 'Tab', shiftKey: false, target: iframe });
-  h.doc.dispatchEvent(tab);
-  assert.equal(tab.defaultPrevented, true);
-  assert.equal(h.doc.activeElement, h.root.querySelector('.dm-close'), 'Tab on the trailer iframe wraps to the first control');
+  const back = makeEvent('keydown', { key: 'Tab', shiftKey: true, target: iframe });
+  h.doc.dispatchEvent(back);
+  assert.equal(back.defaultPrevented, false, 'iframe is a real stop: the browser moves focus naturally');
+  lastCard.focus();
+  const wrap = makeEvent('keydown', { key: 'Tab', shiftKey: false, target: lastCard });
+  h.doc.dispatchEvent(wrap);
+  assert.equal(wrap.defaultPrevented, true);
+  assert.equal(h.doc.activeElement, h.root.querySelector('.dm-close'), 'wrap still lands on the first control while the trailer plays');
+  const first = makeEvent('keydown', { key: 'Tab', shiftKey: true, target: h.root.querySelector('.dm-close') });
+  h.doc.dispatchEvent(first);
+  assert.equal(h.doc.activeElement, lastCard, 'Shift+Tab from the first control wraps to the last (not the iframe)');
 });
 
 test('meta.kind === "series" without a category hint still loads seasons; "not a series" falls back to movie quietly', async () => {

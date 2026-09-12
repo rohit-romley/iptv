@@ -139,6 +139,24 @@ export function progressPercent(progress) {
   return Math.min(100, Math.round((position / duration) * 100));
 }
 
+/** Thinnest bar the eye still registers; a resumable title never draws 0 %. */
+export const MIN_PROGRESS_BAR_PERCENT = 2;
+
+/**
+ * Width (0..100) for a progress bar that must agree with the Play/Resume label.
+ *
+ * - in progress (more than 5 s, under 90 %): `max(2, percent)` — a 13 s start
+ *   on a 55 min episode rounds to 0 % but the button says "Resume", so the bar
+ *   shows a 2 % sliver instead of disappearing;
+ * - complete (90 % or more): the real percentage (a full bar);
+ * - anything else (no entry, 5 s or less): 0 → callers hide the bar.
+ */
+export function progressBarWidth(progress) {
+  if (!progress) return 0;
+  if (isInProgressPlayback(progress)) return Math.max(MIN_PROGRESS_BAR_PERCENT, progressPercent(progress));
+  return isComplete(progress) ? progressPercent(progress) : 0;
+}
+
 /** '1h 02m left' / '2m left'; '' when the duration is unknown. */
 export function formatTimeLeft(progress) {
   if (!progress) return '';
@@ -320,6 +338,8 @@ export default {
   buildMetaLine,
   parseTitleTags,
   progressPercent,
+  progressBarWidth,
+  MIN_PROGRESS_BAR_PERCENT,
   formatTimeLeft,
   pickNextUpEpisode,
   pickNextUpSeason,
