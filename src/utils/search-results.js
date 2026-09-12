@@ -16,54 +16,74 @@ const RECENT_SEARCH_MIN_LENGTH = 2;
 const TITLE_TAG_RE = /\s*\([^)0-9]*\)/g;
 const WHITESPACE_RE = /\s+/g;
 
-const RANK_EXACT = 0;
-const RANK_STARTS_WITH = 1;
-const RANK_WORD_BOUNDARY = 2;
-const RANK_CONTAINS = 3;
-const RANK_NONE = 4;
+// Tiers, best first. A raw exact title ('Dune') sits above one that is only
+// exact once its tags are stripped ('Dune (Part Two)' → 'dune'), so the real
+// title is never outranked by a tagged sibling that happens to come first.
+const RANK_RAW_EXACT = 0;
+const RANK_EXACT = 1;
+const RANK_STARTS_WITH = 2;
+const RANK_WORD_BOUNDARY = 3;
+const RANK_CONTAINS = 4;
+const RANK_NONE = 5;
+
+function normaliseTitle(value) {
+  if (value == null) return '';
+  return String(value).replace(WHITESPACE_RE, ' ').trim().toLowerCase();
+}
 
 function cleanTitle(value) {
   if (value == null) return '';
-  return String(value).replace(TITLE_TAG_RE, ' ').replace(WHITESPACE_RE, ' ').trim().toLowerCase();
+  return normaliseTitle(String(value).replace(TITLE_TAG_RE, ' '));
 }
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Whole-word hit: bounded by start/end of string or a non-alphanumeric on
+// BOTH sides ('dune' in 'dunes' is not a word hit).
+function wordBoundaryRegExp(needle) {
+  const literal = escapeRegExp(needle);
+  return new RegExp(`(^|[^a-z0-9])${literal}([^a-z0-9]|$)`);
+}
+
 function matchRank(title, query, wordBoundaryRe) {
-  if (!title) return RANK_NONE;
+  if (!title || !query) return RANK_NONE;
   if (title === query) return RANK_EXACT;
   if (title.startsWith(query)) return RANK_STARTS_WITH;
-  const index = title.indexOf(query);
-  if (index === -1) return RANK_NONE;
+  if (title.indexOf(query) === -1) return RANK_NONE;
   return wordBoundaryRe.test(title) ? RANK_WORD_BOUNDARY : RANK_CONTAINS;
 }
 
 /**
- * Sorted copy: exact title > starts-with > word-boundary contains > contains
- * > no match. Stable within each group; the input array is untouched.
+ * Sorted copy: raw exact title > exact after tag stripping > starts-with >
+ * word-boundary contains > contains > no match. The comparator is a total
+ * order (tier, then input index), so the result is stable on every engine
+ * and the input array is untouched.
  */
 export function rankSearchResults(results, query) {
   const list = Array.isArray(results) ? results.slice() : [];
   const needle = cleanTitle(query);
-  if (!needle) return list;
+  const rawNeedle = normaliseTitle(query);
+  if (!needle && !rawNeedle) return list;
 
-  // A hit that starts after a non-alphanumeric character counts as a word match.
-  const wordBoundaryRe = new RegExp(`(^|[^a-z0-9])${escapeRegExp(needle)}`);
-  const rawNeedle = String(query).replace(WHITESPACE_RE, ' ').trim().toLowerCase();
+  const cleanedWordRe = wordBoundaryRegExp(needle);
+  const rawWordRe = wordBoundaryRegExp(rawNeedle);
 
   return list
     .map((item, index) => {
+      const raw = normaliseTitle(item && item.name);
       const cleaned = cleanTitle(item && item.name);
-      const raw = item && item.name != null
-        ? String(item.name).replace(WHITESPACE_RE, ' ').trim().toLowerCase()
-        : '';
-      // Best of cleaned and raw title so '(2021)' queries still match exactly.
-      const rank = Math.min(
-        matchRank(cleaned, needle, wordBoundaryRe),
-        rawNeedle ? matchRank(raw, rawNeedle, wordBoundaryRe) : RANK_NONE
-      );
+      let rank;
+      if (raw && raw === rawNeedle) {
+        rank = RANK_RAW_EXACT;
+      } else {
+        // Best of cleaned and raw title so '(2021)' queries still match exactly.
+        rank = Math.min(
+          matchRank(cleaned, needle, cleanedWordRe),
+          matchRank(raw, rawNeedle, rawWordRe)
+        );
+      }
       return { item, index, rank };
     })
     .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
@@ -123,13 +143,24 @@ export function formatSearchSummary(groups) {
   return parts.length > 1 ? [head, ...parts].join(' · ') : head;
 }
 
+// Strings only, trimmed, ≥ 2 chars, case-insensitively unique (first =
+// newest wins), capped — applied to stored data too, so a hand-edited or
+// stale value can never surface duplicates or an oversized list.
 function normaliseRecent(list) {
   if (!Array.isArray(list)) return [];
-  return list
-    .filter((entry) => typeof entry === 'string')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length >= RECENT_SEARCH_MIN_LENGTH)
-    .slice(0, RECENT_SEARCHES_MAX);
+  const seen = new Set();
+  const out = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const value = entry.trim();
+    if (value.length < RECENT_SEARCH_MIN_LENGTH) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+    if (out.length >= RECENT_SEARCHES_MAX) break;
+  }
+  return out;
 }
 
 /** Newest first, at most 8. Corrupt or unavailable storage → []. */
@@ -137,7 +168,7 @@ export function readRecentSearches(storage) {
   if (!storage || typeof storage.getItem !== 'function') return [];
   try {
     const raw = storage.getItem(RECENT_SEARCHES_KEY);
-    if (!raw) return [];
+    if (typeof raw !== 'string' || !raw) return [];
     return normaliseRecent(JSON.parse(raw));
   } catch {
     return [];
@@ -153,13 +184,13 @@ export function pushRecentSearch(storage, query) {
   const value = query == null ? '' : String(query).trim();
   if (value.length < RECENT_SEARCH_MIN_LENGTH) return current;
 
-  const lower = value.toLowerCase();
-  const next = [value, ...current.filter((entry) => entry.toLowerCase() !== lower)].slice(0, RECENT_SEARCHES_MAX);
+  const next = normaliseRecent([value, ...current]);
   if (storage && typeof storage.setItem === 'function') {
     try {
       storage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
     } catch {
-      // Quota / private mode: the in-memory list is still returned.
+      // Quota / private mode: the in-memory list is still returned and the
+      // previously stored value is left as it was.
     }
   }
   return next;

@@ -3,15 +3,15 @@
 
    Row markup the renderer must emit:
 
-   <div class="content-row is-top10" …>
+   <div class="content-row is-top10[ has-meta]" …>
      <div class="swiper …"><div class="swiper-wrapper">
        <div class="swiper-slide">
-         <span class="top10-rank" aria-label="Rank 3">3</span>      ← first child of the slide
+         <span class="top10-rank" role="img" aria-label="Rank 3">3</span>      ← first child of the slide
          <div class="content-card" …>…</div>
        </div>
        …
        <div class="swiper-slide">
-         <span class="top10-rank top10-rank-two-digit" aria-label="Rank 10">10</span>
+         <span class="top10-rank top10-rank-two-digit" role="img" aria-label="Rank 10">10</span>
          <div class="content-card" …>…</div>
        </div>
      </div></div>
@@ -20,18 +20,42 @@
    `.swiper-slide` is already `position: relative` (components.css). The
    numeral is a sibling of the card, not a child, so the card's hover scale
    never moves it; DOM order paints the poster over the numeral, which is how
-   the wide "10" tucks behind its poster exactly like Netflix. */
+   the wide "10" tucks behind its poster exactly like Netflix.
+
+   Alignment: the numeral is bottom-aligned with the POSTER, not the card —
+   the card carries a `.content-card-info` block under the poster (0.5rem
+   padding top and bottom, a name line, and with `has-meta` a chip/meta
+   line). Font metrics would make that height a guess, so Top 10 rows pin
+   the line heights below and the offsets are the exact sums:
+
+     info (plain)    = 0.5rem + 1.25rem  + 0.5rem            = 2.25rem
+     info (has-meta) = 0.5rem + 1.25rem  + 1.125rem + 0.5rem = 3.375rem
+
+   The `- 0.12em` term lowers the span so the digit's BASELINE (not the line
+   box, which includes descender space at `line-height: 1`) meets the poster
+   edge; em is relative to the numeral's own font-size. */
 
 .content-row.is-top10 .swiper-slide {
     padding-left: 56px;
 }
 
+/* Pinned info-block metrics (desktop and mobile). `.content-card-name` has
+   `margin-bottom: 0.125rem` in components.css; folded into the line-height
+   here so the sum stays exact. */
+.content-row.is-top10 .content-card-name {
+    line-height: 1.25rem;
+    margin-bottom: 0;
+}
+
+.content-row.is-top10 .content-card-meta {
+    height: 1.125rem;
+    line-height: 1.125rem;
+}
+
 .content-row.is-top10 .top10-rank {
     position: absolute;
     left: 0;
-    /* Bottom-aligned with the poster, not the card: the poster card carries a
-       one-line `.content-card-info` (0.5rem padding + 0.875rem name) below it. */
-    bottom: 2.1rem;
+    bottom: calc(2.25rem - 0.12em);
     width: 56px;
     display: block;
     text-align: right;
@@ -55,9 +79,9 @@
     text-align: left;
 }
 
-/* A row with meta lines under every poster can opt into a taller info offset. */
+/* Rows whose tiles render a second (chips / meta) line. */
 .content-row.is-top10.has-meta .top10-rank {
-    bottom: 3rem;
+    bottom: calc(3.375rem - 0.12em);
 }
 
 @media (max-width: 768px) {
@@ -67,7 +91,7 @@
 
     .content-row.is-top10 .top10-rank {
         width: 32px;
-        bottom: 1.9rem;
+        bottom: calc(2.25rem - 0.12em);
         font-size: 48px;
         -webkit-text-stroke: 2px #7a7a7a;
     }
@@ -78,6 +102,6 @@
     }
 
     .content-row.is-top10.has-meta .top10-rank {
-        bottom: 2.7rem;
+        bottom: calc(3.375rem - 0.12em);
     }
 }

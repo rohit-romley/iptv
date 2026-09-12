@@ -57,6 +57,9 @@
     box-sizing: border-box;
     padding: 14%;
     object-fit: contain;
+    /* Not a 2:3 poster (components.css `.content-card-inner > img`); the
+       explicit width/height already win, this just says so. */
+    aspect-ratio: auto;
     background: transparent;
     display: block;
     filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
@@ -81,8 +84,11 @@
     user-select: none;
 }
 
-/* A logo hides the initials; `onerror="this.remove()"` brings them back. */
-.channel-logo + .channel-initials {
+/* A logo hides the initials; `onerror="this.remove()"` brings them back.
+   Specificity (0,4,0): must beat `.content-card.is-channel .channel-initials`
+   above (0,3,0), which sets `display: flex` — a bare
+   `.channel-logo + .channel-initials` (0,2,0) lost and both rendered. */
+.content-card.is-channel .channel-logo + .channel-initials {
     display: none;
 }
 

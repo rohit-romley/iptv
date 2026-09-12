@@ -25,27 +25,66 @@ test('rankSearchResults: exact > starts-with > word-boundary > contains, stable 
     { id: 'g', name: 'DUNE' }                       // exact (case-insensitive), after d
   ];
   const ranked = rankSearchResults(results, 'dune');
-  assert.deepEqual(ranked.map((r) => r.id), ['d', 'g', 'b', 'a', 'e', 'c', 'f']);
+  // A raw exact title ('DUNE') outranks one that is only exact after tag
+  // stripping ('Dune (English)'); the rest is tier order, then input order.
+  assert.deepEqual(ranked.map((r) => r.id), ['g', 'd', 'b', 'a', 'e', 'c', 'f']);
   assert.deepEqual(results.map((r) => r.id), ['a', 'b', 'c', 'd', 'e', 'f', 'g'], 'input order untouched');
   assert.notEqual(ranked, results, 'returns a copy');
-  assert.equal(ranked[0], results[3], 'items are the same objects');
+  assert.equal(ranked[0], results[6], 'items are the same objects');
+});
+
+test('rankSearchResults: raw exact beats cleaned exact, word boundaries are checked on both sides', async () => {
+  const { rankSearchResults } = await import('../../src/utils/search-results.js');
+  // Review finding: 'Dune (Part Two)' cleaned to 'dune' used to outrank the real 'Dune'.
+  const partTwo = [
+    { id: 'p2', name: 'Dune (Part Two)' },
+    { id: 'd', name: 'Dune' },
+    { id: 's', name: 'Dunes of Arrakis' }
+  ];
+  assert.deepEqual(rankSearchResults(partTwo, 'dune').map((r) => r.id), ['d', 'p2', 's']);
+
+  // 'dune' inside 'dunes' is not a whole word: plain contains, behind a real word hit.
+  const boundaries = [
+    { id: 'in', name: 'Sand Dunes Beach' },
+    { id: 'word', name: 'The Dune Chronicles' },
+    { id: 'un', name: 'Undune' }
+  ];
+  assert.deepEqual(rankSearchResults(boundaries, 'dune').map((r) => r.id), ['word', 'in', 'un']);
+  // Punctuation and end of string count as boundaries.
+  assert.deepEqual(rankSearchResults([{ id: 1, name: 'Return to Dunes' }, { id: 2, name: 'Return to Dune.' }, { id: 3, name: 'Return to Dune' }], 'dune').map((r) => r.id), [2, 3, 1]);
 });
 
 test('rankSearchResults: query is trimmed/case-insensitive, year tags are kept, empty query keeps order', async () => {
   const { rankSearchResults } = await import('../../src/utils/search-results.js');
   const results = [
-    { id: 1, name: 'Dune (2021)' },
-    { id: 2, name: 'Dune (Hindi Dubbed)' },
-    { id: 3, name: 'Dune' }
+    { id: 1, name: 'Dune (Hindi Dubbed)' },
+    { id: 2, name: 'Dune' },
+    { id: 3, name: 'Dune (2021)' }
   ];
-  assert.deepEqual(rankSearchResults(results, '  DUNE ').map((r) => r.id), [2, 3, 1], 'language tags are stripped, "(2021)" is not');
-  assert.deepEqual(rankSearchResults(results, 'dune (2021)').map((r) => r.id), [1, 2, 3], 'exact match on the raw year form');
+  assert.deepEqual(rankSearchResults(results, '  DUNE ').map((r) => r.id), [2, 1, 3], 'language tags are stripped, "(2021)" is not');
+  assert.deepEqual(rankSearchResults(results, 'dune (2021)').map((r) => r.id), [3, 1, 2], 'exact match on the raw year form beats non-matches');
+  assert.deepEqual(rankSearchResults(results, 'dune (hindi dubbed)').map((r) => r.id), [1, 2, 3], 'a query carrying a tag still matches the raw title first');
   assert.deepEqual(rankSearchResults(results, '').map((r) => r.id), [1, 2, 3]);
   assert.deepEqual(rankSearchResults(results, null).map((r) => r.id), [1, 2, 3]);
   assert.deepEqual(rankSearchResults(null, 'x'), []);
   assert.deepEqual(rankSearchResults([{ id: 1, name: null }, { id: 2 }], 'x').map((r) => r.id), [1, 2]);
   // Regex metacharacters in the query never throw.
   assert.deepEqual(rankSearchResults([{ id: 1, name: 'C++ (English)' }, { id: 2, name: 'C' }], 'c++').map((r) => r.id), [1, 2]);
+  assert.deepEqual(rankSearchResults([{ id: 1, name: 'Plain' }, { id: 2, name: 'C++ (English)' }], 'c++ (').map((r) => r.id), [2, 1], 'unbalanced parentheses in the query are literal');
+});
+
+test('rankSearchResults: comparator is a total order (stable across engines, ties by input index)', async () => {
+  const { rankSearchResults } = await import('../../src/utils/search-results.js');
+  const results = Array.from({ length: 60 }, (_, i) => ({ id: i, name: i % 3 === 0 ? `Dune ${i}` : (i % 3 === 1 ? `The Dune ${i}` : `Nope ${i}`) }));
+  const ranked = rankSearchResults(results, 'dune').map((r) => r.id);
+  const startsWith = ranked.slice(0, 20);
+  const wordHits = ranked.slice(20, 40);
+  const misses = ranked.slice(40);
+  assert.deepEqual(startsWith, startsWith.slice().sort((a, b) => a - b), 'starts-with hits keep input order');
+  assert.deepEqual(wordHits, wordHits.slice().sort((a, b) => a - b), 'word hits keep input order');
+  assert.deepEqual(misses, misses.slice().sort((a, b) => a - b), 'misses keep input order');
+  assert.ok(startsWith.every((id) => id % 3 === 0) && wordHits.every((id) => id % 3 === 1) && misses.every((id) => id % 3 === 2));
+  assert.deepEqual(rankSearchResults(results, 'dune').map((r) => r.id), ranked, 'deterministic across calls');
 });
 
 test('groupSearchResults: live by type, series via predicate, everything else is a movie', async () => {
@@ -118,6 +157,19 @@ test('recent searches: corrupt or missing storage never throws', async () => {
   assert.deepEqual(readRecentSearches(storage), []);
   storage.setItem('iptv_recent_searches', JSON.stringify([1, null, 'ok', '', 'a', 'fine']));
   assert.deepEqual(readRecentSearches(storage), ['ok', 'fine'], 'non-strings and too-short entries dropped');
+  // Corrupt-but-parseable shapes and hand-edited duplicates.
+  storage.setItem('iptv_recent_searches', JSON.stringify({ 0: 'obj' }));
+  assert.deepEqual(readRecentSearches(storage), [], 'a JSON object is not a list');
+  storage.setItem('iptv_recent_searches', JSON.stringify('just a string'));
+  assert.deepEqual(readRecentSearches(storage), []);
+  storage.setItem('iptv_recent_searches', JSON.stringify(['Dune', ' dune ', 'DUNE', 'Batman', 'batman', 'Alien']));
+  assert.deepEqual(readRecentSearches(storage), ['Dune', 'Batman', 'Alien'], 'stored duplicates collapse case-insensitively, first (newest) wins');
+  storage.setItem('iptv_recent_searches', JSON.stringify(Array.from({ length: 30 }, (_, i) => `q${i}`)));
+  assert.equal(readRecentSearches(storage).length, 8, 'oversized stored lists are capped on read');
+  // A corrupt value is replaced, not appended to, by the next push.
+  storage.setItem('iptv_recent_searches', '{not json');
+  assert.deepEqual(pushRecentSearch(storage, 'dune'), ['dune']);
+  assert.equal(storage.getItem('iptv_recent_searches'), JSON.stringify(['dune']));
   assert.deepEqual(readRecentSearches(null), []);
   assert.deepEqual(readRecentSearches(undefined), []);
   assert.deepEqual(pushRecentSearch(null, 'dune'), ['dune'], 'no storage → in-memory result only');
@@ -130,4 +182,18 @@ test('recent searches: corrupt or missing storage never throws', async () => {
   assert.deepEqual(readRecentSearches(throwing), []);
   assert.deepEqual(pushRecentSearch(throwing, 'dune'), ['dune']);
   assert.doesNotThrow(() => clearRecentSearches(throwing));
+  // Quota exceeded on write only: the merged list is still returned and the
+  // previously stored list survives untouched.
+  const quota = memoryStorage();
+  pushRecentSearch(quota, 'alien');
+  const original = quota.setItem;
+  quota.setItem = () => { throw new Error('QuotaExceededError'); };
+  assert.deepEqual(pushRecentSearch(quota, 'dune'), ['dune', 'alien']);
+  assert.deepEqual(readRecentSearches(quota), ['alien'], 'stored value unchanged after a failed write');
+  quota.setItem = original;
+  assert.deepEqual(pushRecentSearch(quota, 'dune'), ['dune', 'alien']);
+  // Storage objects without the full API are tolerated.
+  assert.deepEqual(pushRecentSearch({ getItem: () => null }, 'dune'), ['dune']);
+  assert.doesNotThrow(() => clearRecentSearches({}));
+  assert.deepEqual(readRecentSearches({}), []);
 });
