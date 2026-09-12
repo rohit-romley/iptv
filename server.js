@@ -42,6 +42,12 @@ const {
     episodeKey: vodEpisodeKey,
     hasRefreshParam
 } = require('./services/vod-link-cache');
+const {
+    fetchManifestWithRetry,
+    streamBaseOf,
+    isAuthRejectionStatus,
+    DEFAULT_UPSTREAM_TIMEOUT_MS
+} = require('./services/vod-manifest-fetch');
 const { createVodListCache, vodListKey } = require('./services/vod-list-cache');
 const { handleVodItemRequest } = require('./services/vod-item');
 const { cleanTitleForApi } = require('./services/title-clean');
@@ -151,6 +157,31 @@ function isAuthTokenExpired() {
 
 function isStreamTokenExpired() {
     return !streamToken || (Date.now() - streamTokenTime) > (CONFIG.tokenExpiry * 1000);
+}
+
+/**
+ * The ONLY place `streamToken` is assigned. The portal honours a single
+ * stream token per account, so every tokenized VOD URL cached before this
+ * call is dead the moment the value changes — regardless of who minted the
+ * token (VOD create_link, live-channel create_link, debug routes). Dropping
+ * the cache here (instead of at each call site) is what keeps a live-channel
+ * play from leaving a stale VOD URL behind, which used to cost a 30 s CDN
+ * stall on the next movie Play.
+ * @param {string} token hex token from a create_link response
+ * @param {string} source who minted it, for the log line (e.g. 'vod', 'live')
+ * @returns {string} the token
+ */
+function setStreamToken(token, source) {
+    const changed = token !== streamToken;
+    streamToken = token;
+    streamTokenTime = Date.now();
+    console.log(`[TOKEN] Got stream token: ${String(token).substring(0, 16)}... (${source})`);
+    if (changed) {
+        // vodLinkCache is created further down at module load; every caller
+        // runs after that (create_link needs a live server).
+        vodLinkCache.dropAllStreams();
+    }
+    return token;
 }
 
 // =============================================================================
@@ -369,17 +400,10 @@ async function getStreamToken(forceRefresh = false) {
         throw new Error('No token in stream URL');
     }
 
-    streamToken = tokenMatch[1];
-    streamTokenTime = Date.now();
-
-    // The portal only honours the most recent token: every cached VOD stream
-    // URL (built on the previous token) is now dead. The VOD link cache
-    // re-adds the entry it is creating right after this returns.
-    vodLinkCache.dropAllStreams();
-
-    console.log(`[TOKEN] Got stream token: ${streamToken.substring(0, 16)}...`);
-
-    return streamToken;
+    // setStreamToken drops every cached VOD stream URL (built on the previous
+    // token). The VOD link cache re-adds the entry it is creating right after
+    // this returns.
+    return setStreamToken(tokenMatch[1], 'vod');
 }
 
 // =============================================================================
@@ -744,10 +768,9 @@ async function createLiveStreamUrl(channelCmd) {
     // Cache the token from this response
     const tokenMatch = url.match(/[?&]token=([0-9a-fA-F]+)/);
     if (tokenMatch) {
-        streamToken = tokenMatch[1];
-        streamTokenTime = Date.now();
-        // A live token supersedes any token baked into cached VOD URLs.
-        vodLinkCache.dropAllStreams();
+        // A live token supersedes any token baked into cached VOD URLs;
+        // setStreamToken drops them.
+        setStreamToken(tokenMatch[1], 'live');
     }
 
     return url;
@@ -859,12 +882,14 @@ async function fetchMovieVodUrl(movieId, pin = '0000') {
  * Tokenized episode stream URL (cached per episode + pin).
  * `refresh` bypasses the cached URL and mints a fresh token (frontend sends
  * `_refresh=<ts>` after a 403). Tokens are URL-locked, so the token is always
- * force-refreshed when a URL is (re)built.
+ * force-refreshed when a URL is (re)built. `refetchFileList` (with `refresh`)
+ * also bypasses the cached file-list result — used after an upstream 404.
  */
-async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000', { refresh = false } = {}) {
+async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000', { refresh = false, refetchFileList = false } = {}) {
     const key = vodEpisodeKey(seriesId, seasonId, episodeId, pin);
     const finalUrl = await vodLinkCache.resolve(key, {
         refresh,
+        refetchFileList,
         fetchVodUrl: () => fetchEpisodeVodUrl(seriesId, seasonId, episodeId, pin),
         mintToken: () => getStreamToken(true)
     });
@@ -875,10 +900,11 @@ async function createEpisodeStreamUrl(seriesId, seasonId, episodeId, pin = '0000
 /**
  * Tokenized movie stream URL (cached per movie + pin). See createEpisodeStreamUrl.
  */
-async function createVodStreamUrl(movieId, pin = '0000', { refresh = false } = {}) {
+async function createVodStreamUrl(movieId, pin = '0000', { refresh = false, refetchFileList = false } = {}) {
     const key = vodMovieKey(movieId, pin);
     const finalUrl = await vodLinkCache.resolve(key, {
         refresh,
+        refetchFileList,
         fetchVodUrl: () => fetchMovieVodUrl(movieId, pin),
         mintToken: () => getStreamToken(true)
     });
@@ -888,13 +914,20 @@ async function createVodStreamUrl(movieId, pin = '0000', { refresh = false } = {
 /**
  * True when the CDN's answer means the tokenized URL is dead: 401/403 (token
  * killed by another portal client or expired ahead of the cache TTL) or no
- * response at all (network error). 404/5xx are not token problems, so the
- * cached URL is kept for those.
+ * response at all (network error / timeout). 404/5xx are not token problems,
+ * so the cached URL is kept for those. Delegates to the manifest-fetch service
+ * so the retry policy and this predicate cannot drift apart.
  * @param {number|null|undefined} status
  */
 function isUpstreamAuthRejection(status) {
-    return status == null || status === 401 || status === 403;
+    return isAuthRejectionStatus(status);
 }
+
+// Per-attempt upstream manifest timeout. A stale token makes the CDN stall
+// ~30 s before answering 403/404 (with the STB UA); a valid token answers in
+// ~0.1 s, so 8 s is generous for a healthy origin and short enough to recover
+// in-request. Override with VOD_UPSTREAM_TIMEOUT_MS for slow links.
+const VOD_UPSTREAM_TIMEOUT_MS = Number(process.env.VOD_UPSTREAM_TIMEOUT_MS) || DEFAULT_UPSTREAM_TIMEOUT_MS;
 
 /**
  * Drop the cached tokenized stream URL for one title so the next manifest
@@ -913,34 +946,70 @@ function invalidateVodStream({ movieId, seasonId, episodeId, pin = '0000' }) {
 }
 
 /**
- * Fetch the upstream manifest/stream for a tokenized VOD URL. When the CDN
- * rejects the URL (401/403) or the fetch fails outright, the cached URL for
- * `title` is invalidated before the caller answers, so a native-HLS TV (no
- * `_refresh` loop) or a second client gets a fresh token on its next request.
- * Network errors are rethrown for the route's catch (500).
- * @param {string} streamUrl
+ * Resolve the tokenized URL for `title` and fetch the upstream manifest with
+ * the service's timeout + one in-request token retry (see
+ * services/vod-manifest-fetch.js). When the CDN rejects the URL (401/403),
+ * stalls past the timeout (stale-token signature) or the fetch fails outright,
+ * the cached URL is invalidated and a second attempt runs with a fresh token
+ * before the caller answers, so the browser's first Play no longer waits on
+ * the CDN's 30 s stale-token stall and a native-HLS TV (no `_refresh` loop)
+ * gets a working manifest in one request.
+ * A second network error/timeout is rethrown for the route's catch (500).
  * @param {{ movieId: string, seasonId?: string, episodeId?: string, pin?: string }} title
  * @param {string} tag log prefix, e.g. '[VOD]'
+ * @param {object} options
+ * @param {(opts: { refresh: boolean, refetchFileList: boolean }) => Promise<string>} options.buildUrl
+ *   wraps createVodStreamUrl / createEpisodeStreamUrl for this title
+ * @param {boolean} [options.refresh] the request carried `_refresh` (attempt 1 already re-mints)
+ * @returns {Promise<{ response: object, attempts: number, refreshed: boolean, streamUrl: string }>}
  */
-async function fetchVodManifest(streamUrl, title, tag) {
-    let streamResponse;
+async function fetchVodManifest(title, tag, { buildUrl, refresh = false }) {
     try {
-        streamResponse = await fetch(streamUrl, {
+        return await fetchManifestWithRetry({
+            fetchImpl: fetch,
+            buildUrl,
+            startRefreshed: refresh,
+            invalidate: () => invalidateVodStream(title),
+            isAuthRejection: (status) => isUpstreamAuthRejection(status),
+            timeoutMs: VOD_UPSTREAM_TIMEOUT_MS,
             headers: {
                 'User-Agent': CONFIG.userAgent,
                 'Referer': BASE_URL + '/',
             },
-            agent: streamUrl.startsWith('https') ? httpsAgent : undefined
+            agentFor: (url) => (url.startsWith('https') ? httpsAgent : undefined),
+            log: (line) => console.log(line),
+            tag
         });
     } catch (err) {
+        // Only the retry's own failure (2nd timeout / network error) or a
+        // buildUrl error (PIN_REQUIRED, portal error) lands here. The URL the
+        // failed attempt used is dead as far as we know: drop it.
         console.error(`${tag} Upstream fetch failed: ${err.message}`);
         invalidateVodStream(title);
         throw err;
     }
-    if (!streamResponse.ok && isUpstreamAuthRejection(streamResponse.status)) {
-        invalidateVodStream(title);
+}
+
+/**
+ * Send an upstream manifest/stream response to the client: HLS manifests are
+ * rewritten so relative URIs point at the CDN directory of the URL actually
+ * fetched; anything else is piped through.
+ * @param {object} res Express response
+ * @param {object} streamResponse node-fetch Response (already `ok`)
+ * @param {string} streamUrl the URL the response came from
+ * @param {{ stripSubtitles?: boolean, noStore?: boolean }} [options]
+ */
+async function sendVodManifest(res, streamResponse, streamUrl, { stripSubtitles = false, noStore = false } = {}) {
+    const contentType = streamResponse.headers.get('content-type') || 'application/vnd.apple.mpegurl';
+    if (contentType.includes('mpegurl') || contentType.includes('m3u')) {
+        const manifest = rewriteHlsManifest(await streamResponse.text(), streamBaseOf(streamUrl), { stripSubtitles });
+        res.set('Content-Type', stripSubtitles ? 'application/vnd.apple.mpegurl' : contentType);
+        if (noStore) res.set('Cache-Control', 'no-store');
+        res.send(manifest);
+        return;
     }
-    return streamResponse;
+    res.set('Content-Type', contentType);
+    streamResponse.body.pipe(res);
 }
 
 // =============================================================================
@@ -1352,74 +1421,54 @@ app.get('/vod/:id', async (req, res) => {
         // Handle episode playback (like QiTV)
         if (seasonId && episodeId) {
             console.log(`[VOD] Creating link for episode: series=${movieId}, season=${seasonId}, episode=${episodeId}${refresh ? ' (refresh)' : ''}`);
-            const streamUrl = await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh });
-
-            // Parse base URL for rewriting relative URLs
-            const urlObj = new URL(streamUrl);
-            const streamBase = `${urlObj.protocol}//${urlObj.host}${urlObj.pathname.substring(0, urlObj.pathname.lastIndexOf('/') + 1)}`;
-
-            console.log(`[VOD] Proxying episode: ${streamUrl}`);
-
-            const streamResponse = await fetchVodManifest(streamUrl, { movieId, seasonId, episodeId, pin }, '[VOD]');
+            // URL creation happens inside the helper so a dead token can be
+            // re-minted and re-fetched within this request.
+            const { response: streamResponse, streamUrl, attempts } = await fetchVodManifest(
+                { movieId, seasonId, episodeId, pin },
+                '[VOD]',
+                {
+                    refresh,
+                    buildUrl: (opts) => createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh: opts.refresh, refetchFileList: opts.refetchFileList })
+                }
+            );
+            console.log(`[VOD] Proxying episode: ${streamUrl}${attempts > 1 ? ` (attempt ${attempts})` : ''}`);
 
             if (!streamResponse.ok) {
                 console.error(`[VOD] Upstream error: ${streamResponse.status}`);
                 return res.status(streamResponse.status).send('VOD stream unavailable');
             }
 
-            const contentType = streamResponse.headers.get('content-type') || 'application/vnd.apple.mpegurl';
-
-            // For HLS manifests, rewrite relative URLs to absolute
-            if (contentType.includes('mpegurl') || contentType.includes('m3u')) {
-                let manifest = await streamResponse.text();
-
-                manifest = rewriteHlsManifest(manifest, streamBase);
-
-                res.set('Content-Type', contentType);
-                res.send(manifest);
-            } else {
-                res.set('Content-Type', contentType);
-                streamResponse.body.pipe(res);
-            }
+            // Rewrite relative URIs against the URL that was actually fetched.
+            await sendVodManifest(res, streamResponse, streamUrl);
             return;
         }
 
         // Regular movie playback
         console.log(`[VOD] Creating link for movie: ${movieId}${refresh ? ' (refresh)' : ''}`);
-        const streamUrl = await createVodStreamUrl(movieId, pin, { refresh });
-
-        // Parse base URL for rewriting relative URLs
-        const urlObj = new URL(streamUrl);
-        const streamBase = `${urlObj.protocol}//${urlObj.host}${urlObj.pathname.substring(0, urlObj.pathname.lastIndexOf('/') + 1)}`;
-
-        console.log(`[VOD] Proxying: ${streamUrl}`);
-
-        const streamResponse = await fetchVodManifest(streamUrl, { movieId, pin }, '[VOD]');
+        const { response: streamResponse, streamUrl, attempts } = await fetchVodManifest(
+            { movieId, pin },
+            '[VOD]',
+            {
+                refresh,
+                buildUrl: (opts) => createVodStreamUrl(movieId, pin, { refresh: opts.refresh, refetchFileList: opts.refetchFileList })
+            }
+        );
+        console.log(`[VOD] Proxying: ${streamUrl}${attempts > 1 ? ` (attempt ${attempts})` : ''}`);
 
         if (!streamResponse.ok) {
             console.error(`[VOD] Upstream error: ${streamResponse.status}`);
             return res.status(streamResponse.status).send('VOD stream unavailable');
         }
 
-        const contentType = streamResponse.headers.get('content-type') || 'application/vnd.apple.mpegurl';
-
-        // For HLS manifests, rewrite relative URLs to absolute
-        if (contentType.includes('mpegurl') || contentType.includes('m3u')) {
-            let manifest = await streamResponse.text();
-
-            manifest = rewriteHlsManifest(manifest, streamBase);
-
-            res.set('Content-Type', contentType);
-            res.send(manifest);
-        } else {
-            res.set('Content-Type', contentType);
-            streamResponse.body.pipe(res);
-        }
+        await sendVodManifest(res, streamResponse, streamUrl);
 
     } catch (err) {
         console.error('[VOD] Error:', err.message);
         if (err.code === 'PIN_REQUIRED') {
             return res.status(401).json({ error: 'PIN_REQUIRED', message: 'Adult verification required.' });
+        }
+        if (err.code === 'UPSTREAM_TIMEOUT') {
+            return res.status(504).send('VOD stream timed out upstream');
         }
         res.status(500).send('Error creating VOD stream');
     }
@@ -1434,36 +1483,33 @@ app.get('/vod-native/:id.m3u8', async (req, res) => {
         const episodeId = req.query.episode_id;
         const pin = req.query.pin || '0000';
         const refresh = hasRefreshParam(req.query);
-        const streamUrl = seasonId && episodeId
-            ? await createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh })
-            : await createVodStreamUrl(movieId, pin, { refresh });
-
-        const urlObj = new URL(streamUrl);
-        const streamBase = `${urlObj.protocol}//${urlObj.host}${urlObj.pathname.substring(0, urlObj.pathname.lastIndexOf('/') + 1)}`;
-
-        console.log(`[VOD NATIVE] Proxying TV-native manifest: ${streamUrl}`);
-
-        const streamResponse = await fetchVodManifest(streamUrl, { movieId, seasonId, episodeId, pin }, '[VOD NATIVE]');
+        const isEpisode = Boolean(seasonId && episodeId);
+        const { response: streamResponse, streamUrl, attempts } = await fetchVodManifest(
+            { movieId, seasonId, episodeId, pin },
+            '[VOD NATIVE]',
+            {
+                refresh,
+                buildUrl: (opts) => (isEpisode
+                    ? createEpisodeStreamUrl(movieId, seasonId, episodeId, pin, { refresh: opts.refresh, refetchFileList: opts.refetchFileList })
+                    : createVodStreamUrl(movieId, pin, { refresh: opts.refresh, refetchFileList: opts.refetchFileList }))
+            }
+        );
+        console.log(`[VOD NATIVE] Proxying TV-native manifest: ${streamUrl}${attempts > 1 ? ` (attempt ${attempts})` : ''}`);
 
         if (!streamResponse.ok) {
             console.error(`[VOD NATIVE] Upstream error: ${streamResponse.status}`);
             return res.status(streamResponse.status).send('VOD stream unavailable');
         }
 
-        const contentType = streamResponse.headers.get('content-type') || 'application/vnd.apple.mpegurl';
-        if (contentType.includes('mpegurl') || contentType.includes('m3u')) {
-            const manifest = rewriteHlsManifest(await streamResponse.text(), streamBase, { stripSubtitles: true });
-            res.set('Content-Type', 'application/vnd.apple.mpegurl');
-            res.set('Cache-Control', 'no-store');
-            res.send(manifest);
-        } else {
-            res.set('Content-Type', contentType);
-            streamResponse.body.pipe(res);
-        }
+        // Base for rewrites comes from the URL actually fetched (attempt 2 may differ).
+        await sendVodManifest(res, streamResponse, streamUrl, { stripSubtitles: true, noStore: true });
     } catch (err) {
         console.error('[VOD NATIVE] Error:', err.message);
         if (err.code === 'PIN_REQUIRED') {
             return res.status(401).json({ error: 'PIN_REQUIRED', message: 'Adult verification required.' });
+        }
+        if (err.code === 'UPSTREAM_TIMEOUT') {
+            return res.status(504).send('VOD stream timed out upstream');
         }
         res.status(500).send('Error creating native VOD stream');
     }
@@ -2752,5 +2798,8 @@ module.exports = {
     SEARCH_MAX_PORTAL_PAGES,
     invalidateVodStream,
     isUpstreamAuthRejection,
-    resolveSubtitleSearchParams
+    resolveSubtitleSearchParams,
+    // Test hooks for the single-token-setter contract (not used by routes).
+    setStreamToken,
+    vodLinkCache
 };

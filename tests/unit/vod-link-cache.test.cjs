@@ -172,6 +172,55 @@ test('invalidateStream only drops the given key', async () => {
   assert.equal(h.cache.getCachedStreamUrl(b), 'http://cdn/b.m3u8?token=tok2');
 });
 
+test('hasStream(key) is TTL-aware and reflects invalidation', async () => {
+  const h = harness();
+  const key = movieKey('443424', '0000');
+  assert.equal(h.cache.hasStream(key), false);
+  await h.cache.resolve(key, h.deps());
+  assert.equal(h.cache.hasStream(key), true);
+  h.advance(DEFAULT_STREAM_TTL_MS + 1);
+  assert.equal(h.cache.hasStream(key), false);
+  await h.cache.resolve(key, h.deps());
+  assert.equal(h.cache.hasStream(key), true);
+  h.cache.dropAllStreams();
+  assert.equal(h.cache.hasStream(key), false);
+});
+
+test('refresh + refetchFileList bypasses the file-list cache too (moved file after a 404)', async () => {
+  const h = harness();
+  const key = movieKey('443424', '0000');
+  let vodUrl = 'http://cdn/old-path/movie.m3u8';
+  const deps = () => ({
+    fetchVodUrl: async () => { h.calls.fileList += 1; return vodUrl; },
+    mintToken: async () => { h.calls.token += 1; return `tok${h.calls.token}`; }
+  });
+  const first = await h.cache.resolve(key, deps());
+  assert.equal(first, 'http://cdn/old-path/movie.m3u8?token=tok1');
+
+  // The CDN moved the file: a plain refresh would reuse the stale file-list URL.
+  vodUrl = 'http://cdn/new-path/movie.m3u8';
+  const plainRefresh = await h.cache.resolve(key, { ...deps(), refresh: true });
+  assert.equal(plainRefresh, 'http://cdn/old-path/movie.m3u8?token=tok2');
+  assert.deepEqual(h.calls, { fileList: 1, token: 2 });
+
+  const fullRefresh = await h.cache.resolve(key, { ...deps(), refresh: true, refetchFileList: true });
+  assert.equal(fullRefresh, 'http://cdn/new-path/movie.m3u8?token=tok3');
+  assert.deepEqual(h.calls, { fileList: 2, token: 3 });
+  // The refetched file-list result replaces the cached one for later refreshes.
+  const later = await h.cache.resolve(key, { ...deps(), refresh: true });
+  assert.equal(later, 'http://cdn/new-path/movie.m3u8?token=tok4');
+  assert.deepEqual(h.calls, { fileList: 2, token: 4 });
+});
+
+test('refetchFileList without refresh still serves a valid cached stream URL', async () => {
+  const h = harness();
+  const key = movieKey('443424', '0000');
+  const first = await h.cache.resolve(key, h.deps());
+  const again = await h.cache.resolve(key, { ...h.deps(), refetchFileList: true });
+  assert.equal(again, first);
+  assert.deepEqual(h.calls, { fileList: 1, token: 1 });
+});
+
 test('errors are not cached and the in-flight slot is released', async () => {
   const h = harness();
   const key = movieKey('999', '0000');

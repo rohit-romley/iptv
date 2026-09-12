@@ -66,6 +66,11 @@ function createVodLinkCache({
     return entry.url;
   }
 
+  /**
+   * Drop every cached tokenized stream URL. Called whenever a new portal
+   * token is minted anywhere (VOD or live TV): the portal only honours the
+   * most recent token, so every URL built on the previous one is dead.
+   */
   function dropAllStreams() {
     streams.clear();
   }
@@ -74,9 +79,24 @@ function createVodLinkCache({
     streams.delete(key);
   }
 
-  async function getVodUrl(key, fetchVodUrl) {
+  /**
+   * True when a non-expired tokenized stream URL is cached for `key`.
+   * @param {string} key
+   */
+  function hasStream(key) {
+    return getCachedStreamUrl(key) !== null;
+  }
+
+  /**
+   * Untokenized file-list URL for `key`, from the 10 min cache unless
+   * `force` is set (used after a 404: the file may have moved on the CDN).
+   * @param {string} key
+   * @param {() => Promise<string>} fetchVodUrl
+   * @param {{ force?: boolean }} [options]
+   */
+  async function getVodUrl(key, fetchVodUrl, { force = false } = {}) {
     const cached = fileLists.get(key);
-    if (cached && now() - cached.cachedAt < fileListTtlMs) {
+    if (!force && cached && now() - cached.cachedAt < fileListTtlMs) {
       log(`[VOD CACHE] file-list hit ${key}`);
       return cached.vodUrl;
     }
@@ -90,11 +110,14 @@ function createVodLinkCache({
    * @param {string} key
    * @param {object} deps
    * @param {boolean} [deps.refresh] bypass the cached stream URL
+   * @param {boolean} [deps.refetchFileList] with `refresh`, also bypass the
+   *   cached file-list result (the previous attempt got a 404: moved file).
+   *   Ignored while a valid cached stream URL is served.
    * @param {() => Promise<string>} deps.fetchVodUrl untokenized URL from the portal file list
    * @param {() => Promise<string>} deps.mintToken fresh stream token
    * @returns {Promise<string>}
    */
-  async function resolve(key, { refresh = false, fetchVodUrl, mintToken }) {
+  async function resolve(key, { refresh = false, refetchFileList = false, fetchVodUrl, mintToken }) {
     if (!refresh) {
       const hit = getCachedStreamUrl(key);
       if (hit) {
@@ -112,7 +135,7 @@ function createVodLinkCache({
     const task = (async () => {
       if (refresh) streams.delete(key);
       log(`[VOD CACHE] ${refresh ? 'refresh' : 'miss'} ${key}`);
-      const vodUrl = await getVodUrl(key, fetchVodUrl);
+      const vodUrl = await getVodUrl(key, fetchVodUrl, { force: refresh && refetchFileList });
       const token = await mintToken();
       const url = appendToken(vodUrl, token);
       // A new token invalidates every previously issued one.
@@ -133,7 +156,7 @@ function createVodLinkCache({
     return { streams: streams.size, fileLists: fileLists.size, inflight: inflight.size };
   }
 
-  return { resolve, getCachedStreamUrl, dropAllStreams, invalidateStream, stats };
+  return { resolve, getCachedStreamUrl, hasStream, dropAllStreams, invalidateStream, stats };
 }
 
 module.exports = {
