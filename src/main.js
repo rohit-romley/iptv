@@ -38,7 +38,7 @@ import { apiService } from './services/api.js';
 import { imageProxyService } from './services/image-proxy.js';
 import { ratingService } from './services/rating-service.js';
 import { VideoPlayer } from './services/video-player.js';
-import { PLAYBACK_MODES } from './services/playback-errors.js';
+import { PLAYBACK_MODES, isStreamFailure } from './services/playback-errors.js';
 import { swiperManager } from './utils/swiper-manager.js';
 import { subtitleManager } from './services/subtitle-manager.js';
 import { copyToClipboard, qs, qsa, debounce } from './utils/dom.js';
@@ -2811,6 +2811,19 @@ class IPTVApp {
     }
   }
 
+  /**
+   * Toast text for a title (movie or episode) that could not start playing.
+   * Shows the clean display title and one fixed, human reason; the raw portal
+   * name and the error detail stay in the logger lines next to each call
+   * site. No retry copy here — the player's error pill owns Retry.
+   * @param {object|null|undefined} item - VOD item / episode record
+   * @returns {string}
+   */
+  playbackFailureMessage(item) {
+    const title = displayTitle(item) || String((item && item.name) || 'this title');
+    return `Couldn't play "${title}" (stream unavailable)`;
+  }
+
   async handleVodItemClick(item, options) {
     if (!item) return;
     // Plain object param (no destructuring): source-level unit tests slice
@@ -2855,6 +2868,18 @@ class IPTVApp {
         await this.playVod(item, { ...playOptions, throwOnFailure: true });
         vodState.rememberSeriesProbe(item.id, false);
       } catch (playError) {
+        // QA D-11: the stream itself failed (fallback exhausted / manifest
+        // timeout) for a title we already know is a movie — say so and stop.
+        // Probing /seasons here only produced a 400 and a second toast.
+        if (isStreamFailure(playError)) {
+          logger.ui.error('Failed to play movie', {
+            item: item.name,
+            code: playError.code,
+            error: playError.message || playError.details || String(playError)
+          });
+          this.showError(this.playbackFailureMessage(item));
+          return;
+        }
         // Possibly a series in a movie-classified category — probe once.
         // The overlay stays open with the load error; only close it when the
         // fallback actually produces a seasons list.
@@ -2874,7 +2899,7 @@ class IPTVApp {
             item: item.name,
             error: errorMsg
           });
-          this.showError(`Failed to play "${item.name}": ${errorMsg}`);
+          this.showError(this.playbackFailureMessage(item));
         }
       }
       return;
@@ -2898,14 +2923,14 @@ class IPTVApp {
             item: item.name,
             error: playError.message
           });
-          this.showError(`Failed to play "${item.name}": ${playError.message}`);
+          this.showError(this.playbackFailureMessage(item));
         }
       } else {
         logger.ui.error('Failed to handle VOD item', {
           item: item.name,
           error: errorMsg
         });
-        this.showError(`Failed to load "${item.name}": ${errorMsg}`);
+        this.showError(`Couldn't load "${displayTitle(item) || item.name}"`);
       }
     }
   }
@@ -3174,7 +3199,7 @@ class IPTVApp {
       });
       // Keep the overlay open so the video-player error stays visible;
       // the toast below is a supplement, not the only signal.
-      this.showError(`Failed to play "${episode.name}": ${errorMsg}`);
+      this.showError(this.playbackFailureMessage(episode));
     } finally {
       this.positionPersistLocked = false;
     }
@@ -3259,7 +3284,7 @@ class IPTVApp {
       if (options.throwOnFailure === true) {
         throw error;
       }
-      this.showError(`Failed to play "${movie.name}": ${errorMsg}`);
+      this.showError(this.playbackFailureMessage(movie));
       return false;
     }
   }

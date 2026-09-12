@@ -6,7 +6,7 @@
 import Hls from 'hls.js';
 import { logger } from '../utils/logger.js';
 import { PlaybackEngine } from './playback-engine.js';
-import { PLAYBACK_MODES } from './playback-errors.js';
+import { PLAYBACK_MODES, PLAYBACK_ERROR_CODES, PlaybackError } from './playback-errors.js';
 
 /**
  * Shown when the CDN keeps rejecting freshly minted stream tokens. The portal
@@ -35,6 +35,11 @@ class VideoPlayer {
     this.settleRecheckTimer = null;
     this.ignored403LoggedAfterCap = false;
     this.isRefreshingToken = false;
+    // First-manifest wait of the current hls.js session (see
+    // waitForInitialManifest). A refreshable 403 keeps it pending while the
+    // token refresh runs; this is the overall cap on that wait.
+    this.manifestTimeoutMs = 45000;
+    this.pendingManifestWait = null;
     this.lastKnownPosition = 0;
     this.positionTrackedElement = null;
     this.handleTimeUpdate = this.handleTimeUpdate.bind(this);
@@ -169,6 +174,7 @@ class VideoPlayer {
   destroyHlsInstance() {
     if (this.hls) {
       logger.video.debug('Destroying HLS instance', { source: this.currentSource });
+      this.cancelPendingManifestWait(this.hls);
       this.hls.destroy();
       this.hls = null;
     }
@@ -310,12 +316,17 @@ class VideoPlayer {
       timer.end({ error: true });
       logger.video.error('Failed to load video source', {
         url: sourceUrl,
+        code: error?.code || null,
         error: {
           message: error.message,
           stack: error.stack
         }
       });
-      this.showPlayerError(this.formatStreamErrorMessage(sourceUrl, error));
+      // The token-cap path already rendered its own pill (with a Retry
+      // button); a generic message must not paint over it.
+      if (!this.tokenRefreshCapExceeded) {
+        this.showPlayerError(this.formatStreamErrorMessage(sourceUrl, error));
+      }
       throw error;
     }
   }
@@ -361,28 +372,7 @@ class VideoPlayer {
       this.hls.loadSource(sourceUrl);
       this.hls.attachMedia(videoElement);
 
-      await new Promise((resolve, reject) => {
-        const onManifestParsed = () => {
-          this.manifestLoadTime = Date.now();
-
-          this.hls.off(Hls.Events.MANIFEST_PARSED, onManifestParsed);
-          this.hls.off(Hls.Events.ERROR, onError);
-          resolve();
-        };
-
-        const onError = (_event, data) => {
-          if (!data.fatal) {
-            return;
-          }
-
-          this.hls.off(Hls.Events.MANIFEST_PARSED, onManifestParsed);
-          this.hls.off(Hls.Events.ERROR, onError);
-          reject(data);
-        };
-
-        this.hls.on(Hls.Events.MANIFEST_PARSED, onManifestParsed);
-        this.hls.on(Hls.Events.ERROR, onError);
-      });
+      await this.waitForInitialManifest(this.hls);
 
       if (startPosition > 0 && Number.isFinite(startPosition)) {
         try {
@@ -405,6 +395,144 @@ class VideoPlayer {
     }
 
     throw new Error('HLS not supported in this browser');
+  }
+
+  /**
+   * True for an hls.js ERROR payload whose HTTP response was a 403.
+   * @param {object} data - hls.js ERROR event data
+   * @returns {boolean}
+   */
+  isHls403(data) {
+    const response = data && data.response;
+    return Boolean(response && (response.code === 403 || response.status === 403));
+  }
+
+  /**
+   * Decide whether a fatal 403 seen during the first manifest load is being
+   * handled by the token-refresh path. setupHlsEventHandlers() runs before
+   * the manifest-wait listener, so by the time this is asked the 403 handler
+   * has already either started a refresh (isRefreshingToken), debounced the
+   * error into a settle re-check (settleRecheckTimer), or tripped the cap.
+   * Only the first two are worth waiting for.
+   * @param {object} data - hls.js ERROR event data
+   * @returns {boolean}
+   */
+  isRecoverable403(data) {
+    if (!this.isHls403(data)) return false;
+    if (this.tokenRefreshCapExceeded) return false;
+    return this.isRefreshingToken || this.settleRecheckTimer != null;
+  }
+
+  /**
+   * Wait for the first MANIFEST_PARSED of a fresh hls.js session.
+   *
+   * A fatal 403 here is the D-11 case: the cached stream token was stale, the
+   * 403 handler has already called refreshManifestWithNewToken(), and the
+   * refresh will `hls.loadSource(newUrl)` and fire a new MANIFEST_PARSED. So
+   * a refreshable 403 does NOT reject; the wait simply continues. It rejects
+   * on: a non-403 fatal error, a 403 once the refresh cap has tripped, a
+   * failed refresh (see failPendingManifestWait), or `manifestTimeoutMs`
+   * elapsing (PlaybackError MANIFEST_TIMEOUT). A wait whose session is torn
+   * down by a newer loadSource() is cancelled silently and never settles, so
+   * a superseded play never surfaces a late error toast.
+   *
+   * @param {import('hls.js').default} hlsInstance - the session to listen on
+   * @returns {Promise<void>}
+   */
+  waitForInitialManifest(hlsInstance) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timeout = null;
+
+      const detach = () => {
+        settled = true;
+        if (timeout) clearTimeout(timeout);
+        timeout = null;
+        hlsInstance.off(Hls.Events.MANIFEST_PARSED, onManifestParsed);
+        hlsInstance.off(Hls.Events.ERROR, onError);
+        if (this.pendingManifestWait && this.pendingManifestWait.hls === hlsInstance) {
+          this.pendingManifestWait = null;
+        }
+      };
+
+      const fail = (error) => {
+        if (settled) return;
+        detach();
+        reject(error);
+      };
+
+      const cancel = () => {
+        if (settled) return;
+        detach();
+        logger.video.debug('Manifest wait cancelled: session replaced', { source: this.currentSource });
+      };
+
+      const onManifestParsed = () => {
+        if (settled) return;
+        this.manifestLoadTime = Date.now();
+        detach();
+        resolve();
+      };
+
+      const onError = (_event, data) => {
+        if (settled || !data || !data.fatal) return;
+        if (this.isRecoverable403(data)) {
+          logger.video.info('Fatal 403 during manifest load, waiting for the token refresh', {
+            details: data.details,
+            refreshing: this.isRefreshingToken,
+            recheckScheduled: this.settleRecheckTimer != null,
+            source: this.currentSource
+          });
+          return;
+        }
+        fail(data);
+      };
+
+      timeout = setTimeout(() => {
+        fail(new PlaybackError(`Manifest did not load within ${this.manifestTimeoutMs} ms`, {
+          code: PLAYBACK_ERROR_CODES.MANIFEST_TIMEOUT,
+          mode: PLAYBACK_MODES.FAILED,
+          details: {
+            source: this.currentSource,
+            refreshesInWindow: this.tokenRefreshTimestamps.length,
+            refreshing: this.isRefreshingToken
+          }
+        }));
+      }, this.manifestTimeoutMs);
+
+      this.pendingManifestWait = { hls: hlsInstance, fail, cancel };
+      hlsInstance.on(Hls.Events.MANIFEST_PARSED, onManifestParsed);
+      hlsInstance.on(Hls.Events.ERROR, onError);
+    });
+  }
+
+  /**
+   * Reject the first-manifest wait of the current session, if one is still
+   * pending. Called when the recovery the wait was relying on has failed for
+   * good (token refresh failed / cap tripped) so loadSource() fails fast
+   * instead of running into manifestTimeoutMs.
+   * @param {unknown} error - rejection reason
+   * @returns {boolean} true when a pending wait was rejected
+   */
+  failPendingManifestWait(error) {
+    const pending = this.pendingManifestWait;
+    if (!pending || pending.hls !== this.hls) return false;
+    pending.fail(error);
+    return true;
+  }
+
+  /**
+   * Silently drop the first-manifest wait of `hlsInstance` (its timer and
+   * listeners). The promise is left pending on purpose: the caller that
+   * awaited it has been superseded by a newer loadSource(), and neither a
+   * resolve (would start the old title's chrome) nor a reject (would toast
+   * an error for a title the user already left) is right.
+   * @param {import('hls.js').default} hlsInstance
+   */
+  cancelPendingManifestWait(hlsInstance) {
+    const pending = this.pendingManifestWait;
+    if (!pending || pending.hls !== hlsInstance) return;
+    pending.cancel();
   }
 
   shouldPreferNativeHls(videoElement) {
@@ -756,6 +884,12 @@ class VideoPlayer {
       logger.video.debug('stopLoad failed after token cap', { message: error?.message });
     }
     this.showPlayerError(TOKEN_REJECTED_MESSAGE, { retryable: true });
+    // A first load still waiting on a manifest can never succeed now.
+    this.failPendingManifestWait(new PlaybackError(TOKEN_REJECTED_MESSAGE, {
+      code: PLAYBACK_ERROR_CODES.FALLBACK_EXHAUSTED,
+      mode: PLAYBACK_MODES.FAILED,
+      details: { reason: 'token_refresh_cap', refreshesInWindow: this.tokenRefreshTimestamps.length }
+    }));
   }
 
   stripRefreshParam(sourceUrl) {
@@ -1085,12 +1219,18 @@ class VideoPlayer {
       });
       // A fatal error or timeout during the reload leaves hls stopped. Either
       // resume so the next 403 re-enters this bounded path, or trip the cap.
+      // A first load that was waiting on this refresh fails instead
+      // (handleTokenRefreshCapExceeded rejects it too): the user gets one
+      // clear failure and a Retry, not a silent background retry that may
+      // start the video after the UI already said it failed.
       if (error && error.hlsFatal && this.hls && !this.tokenRefreshCapExceeded) {
         if (this.pruneTokenRefreshWindow() >= this.maxTokenRefreshesPerWindow) {
           this.handleTokenRefreshCapExceeded();
-        } else {
+        } else if (!this.failPendingManifestWait(error)) {
           this.hls.startLoad();
         }
+      } else {
+        this.failPendingManifestWait(error);
       }
     } finally {
       // destroy() already reset the flag for the new session; a stale

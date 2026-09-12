@@ -228,15 +228,28 @@ function loadVideoPlayerClass(record) {
     getElementById: (id) => (id === 'video-error-message' ? errorEl : null),
     createElement: () => ({ canPlayType: () => '' })
   };
+  // Minimal stand-ins for the playback-errors imports (D-11 added
+  // PlaybackError / PLAYBACK_ERROR_CODES to video-player.js).
+  class FakePlaybackError extends Error {
+    constructor(message, options = {}) {
+      super(message);
+      this.name = 'PlaybackError';
+      this.code = options.code;
+      this.details = options.details;
+    }
+  }
   const factory = new Function(
-    'Hls', 'logger', 'PlaybackEngine', 'PLAYBACK_MODES', 'document', 'navigator', 'window', 'CustomEvent',
+    'Hls', 'logger', 'PlaybackEngine', 'PLAYBACK_MODES', 'PLAYBACK_ERROR_CODES', 'PlaybackError',
+    'document', 'navigator', 'window', 'CustomEvent',
     body + '\nreturn VideoPlayer;'
   );
   return factory(
     makeFakeHlsClass(record),
     makeLogger(record),
     FakePlaybackEngine,
-    { NATIVE: 'native', FALLBACK: 'fallback' },
+    { NATIVE: 'native', FALLBACK: 'fallback', FAILED: 'failed' },
+    { FALLBACK_EXHAUSTED: 'FALLBACK_EXHAUSTED', MANIFEST_TIMEOUT: 'MANIFEST_TIMEOUT' },
+    FakePlaybackError,
     document,
     { userAgent: 'test' },
     { location: { search: '', origin: 'http://localhost' } },

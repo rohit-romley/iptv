@@ -1,7 +1,31 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 // Task B: Browse & playback-flow fixes (B1 route, B2 posters, B3 mini gate, B4 order, B6 dedupe).
+// QA D-11 (bottom): play error paths in main.js — no /seasons probe after a
+// stream failure on a confident movie; toasts use displayTitle().
+
+const MAIN_JS_PATH = path.resolve(__dirname, '../../src/main.js');
+
+/** Slice `  methodName(...) { ... }` (sync or async) out of the App class source. */
+function extractMethod(source, methodName) {
+  const asyncStart = source.indexOf('\n  async ' + methodName + '(');
+  const syncStart = source.indexOf('\n  ' + methodName + '(');
+  const start = asyncStart !== -1 ? asyncStart + 1 : (syncStart !== -1 ? syncStart + 1 : -1);
+  if (start === -1) return null;
+  const brace = source.indexOf('{', source.indexOf(')', start));
+  let depth = 0;
+  for (let i = brace; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return null;
+}
 
 test('B1: confident movies play directly, series/maybes probe seasons', async () => {
   const { resolveTitleRoute } = await import('../../src/utils/vod-click.js');
@@ -209,4 +233,53 @@ test('B1 rec gap: storage returns the full cached record by id', async () => {
   assert.ok(found);
   assert.equal(found.category_name, 'ENGLISH | LATEST MOVIES');
   assert.equal(storageService.findCachedVodMovieById('missing'), null);
+});
+
+// ---------------------------------------------------------------------------
+// QA D-11: play error paths
+// ---------------------------------------------------------------------------
+
+test('D-11: confident-movie play failure (FALLBACK_EXHAUSTED / MANIFEST_TIMEOUT) toasts without probing /seasons', () => {
+  const source = fs.readFileSync(MAIN_JS_PATH, 'utf8');
+  assert.match(source, /import \{[^}]*\bisStreamFailure\b[^}]*\} from '\.\/services\/playback-errors\.js'/,
+    'isStreamFailure must be imported at the top of main.js');
+  const handle = extractMethod(source, 'handleVodItemClick');
+  assert.ok(handle, 'handleVodItemClick must exist');
+
+  const branchStart = handle.indexOf("resolveTitleRoute(item, vodState) === 'play-movie'");
+  assert.ok(branchStart !== -1, 'B1 direct-play branch must exist');
+  const branch = handle.slice(branchStart);
+  const catchIdx = branch.indexOf('catch (playError)');
+  const guardIdx = branch.indexOf('isStreamFailure(playError)');
+  const probeIdx = branch.indexOf('this.loadSeriesSeasons(item)');
+  assert.ok(catchIdx !== -1 && guardIdx > catchIdx, 'the play catch must check isStreamFailure(playError)');
+  assert.ok(probeIdx > guardIdx, 'the stream-failure guard must run before the /seasons probe');
+  const guard = branch.slice(guardIdx, probeIdx);
+  assert.match(guard, /this\.showError\(this\.playbackFailureMessage\(item\)\)/, 'guard toasts the human message');
+  assert.match(guard, /return;/, 'guard returns before the probe');
+  assert.match(guard, /logger\.ui\.error\('Failed to play movie'/, 'raw name stays in the log');
+
+  // The ambiguous path (probe first, then play) is untouched.
+  const ambiguous = handle.slice(handle.indexOf('// Try to load seasons'));
+  assert.match(ambiguous, /await this\.loadSeriesSeasons\(item\)/);
+  assert.match(ambiguous, /await this\.playVod\(item, playOptions\)/);
+});
+
+test('D-11: playback toasts use displayTitle() and a human reason, never the raw portal name', () => {
+  const source = fs.readFileSync(MAIN_JS_PATH, 'utf8');
+  const helper = extractMethod(source, 'playbackFailureMessage');
+  assert.ok(helper, 'playbackFailureMessage must exist');
+  assert.match(helper, /displayTitle\(item\)/);
+  assert.match(helper, /Couldn't play "\$\{[^}]+\}" \(stream unavailable\)/);
+  assert.doesNotMatch(helper, /Retry/i, 'no retry UX in the toast');
+
+  for (const name of ['handleVodItemClick', 'playVod', 'playEpisode']) {
+    const method = extractMethod(source, name);
+    assert.ok(method, `${name} must exist`);
+    assert.doesNotMatch(method, /Failed to play "\$\{[^}]*\.name\}/, `${name} must not toast the raw name`);
+    assert.doesNotMatch(method, /Failed to load "\$\{[^}]*\.name\}/, `${name} must not toast the raw name`);
+    assert.match(method, /this\.showError\(this\.playbackFailureMessage\(/, `${name} toasts via playbackFailureMessage`);
+  }
+  const handle = extractMethod(source, 'handleVodItemClick');
+  assert.match(handle, /Couldn't load "\$\{displayTitle\(item\)/, 'load failures also use the clean title');
 });

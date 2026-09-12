@@ -10,8 +10,29 @@ export const PLAYBACK_ERROR_CODES = {
   NATIVE_RUNTIME_FAILURE: 'NATIVE_RUNTIME_FAILURE',
   FALLBACK_LOAD_FAILURE: 'FALLBACK_LOAD_FAILURE',
   FALLBACK_EXHAUSTED: 'FALLBACK_EXHAUSTED',
+  /** The first manifest never parsed within VideoPlayer.manifestTimeoutMs. */
+  MANIFEST_TIMEOUT: 'MANIFEST_TIMEOUT',
   UNSUPPORTED_PLAYBACK: 'UNSUPPORTED_PLAYBACK'
 };
+
+/** Codes that mean "the stream itself could not be started", not "wrong item type". */
+const STREAM_FAILURE_CODES = new Set([
+  PLAYBACK_ERROR_CODES.FALLBACK_EXHAUSTED,
+  PLAYBACK_ERROR_CODES.MANIFEST_TIMEOUT
+]);
+
+/**
+ * True when a play() rejection is a stream failure (fallback exhausted or the
+ * manifest timed out) as opposed to e.g. a routing/"not a series" error.
+ * Duck-typed on `code` so it also works for errors that crossed a module
+ * boundary or were re-created by a test harness.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isStreamFailure(error) {
+  if (!error || typeof error !== 'object') return false;
+  return STREAM_FAILURE_CODES.has(error.code);
+}
 
 export class PlaybackError extends Error {
   constructor(message, options = {}) {
