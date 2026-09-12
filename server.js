@@ -43,6 +43,7 @@ const {
     hasRefreshParam
 } = require('./services/vod-link-cache');
 const { createVodListCache, vodListKey } = require('./services/vod-list-cache');
+const { handleVodItemRequest } = require('./services/vod-item');
 const { cleanTitleForApi } = require('./services/title-clean');
 const ratingCache = require('./services/rating-cache');
 
@@ -388,8 +389,18 @@ async function getStreamToken(forceRefresh = false) {
 // Cache for categories and channels
 let channelsCache = null;
 let channelsCacheTime = 0;
-let categoriesCache = {};
 const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+
+// Categories (itv genres / vod categories) change rarely: serve from memory
+// for 30 min, then stale-while-revalidate for up to 24 h so `/api/vod/categories`
+// never waits behind the portal scheduler after the first fetch.
+const CATEGORIES_FRESH_TTL_MS = 30 * 60 * 1000;
+const CATEGORIES_STALE_TTL_MS = 24 * 60 * 60 * 1000;
+const categoriesCache = createVodListCache({
+    ttlMs: CATEGORIES_FRESH_TTL_MS,
+    staleTtlMs: CATEGORIES_STALE_TTL_MS,
+    maxEntries: 8
+});
 
 async function getChannels() {
     if (channelsCache && (Date.now() - channelsCacheTime) < CACHE_DURATION) {
@@ -410,12 +421,12 @@ async function getChannels() {
     return channelsCache;
 }
 
-async function getCategories(type = 'itv') {
-    const cacheKey = type;
-    if (categoriesCache[cacheKey] && (Date.now() - categoriesCache[cacheKey].time) < CACHE_DURATION) {
-        return categoriesCache[cacheKey].data;
-    }
-
+/**
+ * Portal fetch for categories (bypasses the cache).
+ * @param {'itv'|'vod'} type
+ * @returns {Promise<Array<object>>}
+ */
+async function fetchCategoriesFromPortal(type) {
     await authenticate();
 
     // Use 'get_genres' for itv (live TV), 'get_categories' for vod/series
@@ -427,30 +438,60 @@ async function getCategories(type = 'itv') {
     });
 
     const categories = Array.isArray(result?.js) ? result.js : [];
-    categoriesCache[cacheKey] = { data: categories, time: Date.now() };
-
     console.log(`[CATEGORIES] Cached ${categories.length} categories for ${type} (action: ${action})`);
     return categories;
 }
 
-// Server-side VOD list cache: 5 min TTL per `${categoryId}:${page}:${sortby}:${search}`,
-// in-flight dedupe, errors never cached. Values are copies (see services/vod-list-cache).
+/**
+ * Categories served from memory (fresh 30 min, stale-while-revalidate 24 h).
+ * @param {'itv'|'vod'} [type]
+ * @returns {Promise<Array<object>>}
+ */
+async function getCategories(type = 'itv') {
+    const { value } = await categoriesCache.getOrCreate(`categories:${type}`, () => fetchCategoriesFromPortal(type));
+    return value;
+}
+
+// Server-side VOD list cache per `${categoryId}:${page}:${sortby}:${search}`:
+// fresh 5 min (HIT), stale-while-revalidate up to 30 min (STALE + background
+// refetch), in-flight dedupe, errors never cached. Values are copies
+// (see services/vod-list-cache). The warmer force-refreshes hot pages every
+// 240 s so users normally never see STALE/MISS.
 const vodListCache = createVodListCache();
 
 /**
- * Cached wrapper around the portal page fetch.
- * @returns {Promise<{ value: object, status: 'HIT'|'MISS' }>}
+ * Normalise list-call arguments into the cache key plus a bound portal fetch.
+ * @returns {{ key: string, fetchPage: () => Promise<object> }}
  */
-async function getVodListCached(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
+function vodListRequest(categoryId, page, searchQuery, sortby) {
     const resolvedSort = resolveVodSortby(sortby);
     const search = searchQuery && searchQuery.trim() !== '' ? searchQuery.trim() : '';
     const key = vodListKey(categoryId, page, resolvedSort, search);
-    return vodListCache.getOrCreate(key, () => fetchVodListFromPortal(categoryId, page, search, resolvedSort));
+    return { key, fetchPage: () => fetchVodListFromPortal(categoryId, page, search, resolvedSort) };
+}
+
+/**
+ * Cached wrapper around the portal page fetch.
+ * @returns {Promise<{ value: object, status: 'HIT'|'STALE'|'MISS' }>}
+ */
+async function getVodListCached(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
+    const { key, fetchPage } = vodListRequest(categoryId, page, searchQuery, sortby);
+    return vodListCache.getOrCreate(key, fetchPage);
 }
 
 async function getVodList(categoryId = '*', page = 1, searchQuery = null, sortby = 'added') {
     const { value } = await getVodListCached(categoryId, page, searchQuery, sortby);
     return value;
+}
+
+/**
+ * Forced refetch of one list page (used by the cache warmer so hot entries are
+ * re-stamped before they age out of the fresh window).
+ * @returns {Promise<object>} the freshly cached page
+ */
+async function refreshVodList(categoryId = '*', page = 1, sortby = 'added') {
+    const { key, fetchPage } = vodListRequest(categoryId, page, null, sortby);
+    return vodListCache.refresh(key, fetchPage);
 }
 
 async function fetchVodListFromPortal(categoryId, page, search, resolvedSort) {
@@ -1579,7 +1620,8 @@ app.get('/api/vod/categories', async (req, res) => {
 app.get('/api/vod/most-watched', async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
-        const result = await getVodList('*', page, null, 'top');
+        const { value: result, status: cacheStatus } = await getVodListCached('*', page, null, 'top');
+        res.set('X-Cache', cacheStatus);
         if (result && Array.isArray(result.movies)) {
             result.movies = attachRatingsToTiles(result.movies);
         }
@@ -1588,6 +1630,11 @@ app.get('/api/vod/most-watched', async (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+
+// API: Catalog-only single item lookup for deep links (#/home?title=<id>).
+// No portal call. Must be before /api/vod/:categoryId (two segments, so the
+// single-segment category route cannot match it anyway — kept first for clarity).
+app.get('/api/vod/item/:id', handleVodItemRequest(catalogCache));
 
 // API: Incremental EN/HI catalog sync (must be before /api/vod/:categoryId)
 app.post('/api/vod/catalog/sync', express.json({ limit: '16kb' }), async (req, res) => {
@@ -1729,7 +1776,7 @@ app.get('/api/vod/:categoryId', async (req, res) => {
         const sortby = resolveVodSortby(req.query.sortby);
 
         const { value: result, status: cacheStatus } = await getVodListCached(req.params.categoryId, page, searchQuery, sortby);
-        res.set('X-Cache', cacheStatus);
+        res.set('X-Cache', cacheStatus); // HIT | STALE | MISS
 
         // Optionally detect series for frontend (can be expensive, so make it opt-in)
         if (detectSeries && result.movies && result.movies.length > 0) {
@@ -2651,12 +2698,14 @@ function startServer(port, callback) {
         // Listen first; catalog sync is delayed background work (does not block bind).
         startCatalogSyncScheduler({ getCategories, getVodList });
         if (process.env.VOD_WARM_CACHE !== 'false') {
-            // Pre-fills vod-list-cache (Most Watched + page 1 of every browsable
-            // category) through the same functions the routes use.
+            // Keeps vod-list-cache fresh: force-refreshes Most Watched (the
+            // `*:1:top:` page that /api/vod/most-watched reads) + page 1 of every
+            // browsable category every 240 s, so entries never age past the
+            // 5-min fresh TTL and user requests are HITs.
             startVodCacheWarmer({
                 getCategories: () => getCategories('vod'),
-                getMostWatched: () => getVodList('*', 1, null, 'top'),
-                getVodList: (categoryId, page, sortby) => getVodList(categoryId, page, null, sortby),
+                refreshMostWatched: () => refreshVodList('*', 1, 'top'),
+                refreshVodList,
                 isSkippedCategory: (category) => isAdultCategory(category.title) || isCamCategory(category.title)
             });
         }

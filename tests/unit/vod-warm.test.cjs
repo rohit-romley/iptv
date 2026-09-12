@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { startVodCacheWarmer } = require('../../services/vod-warm.js');
+const { createVodListCache, vodListKey } = require('../../services/vod-list-cache.js');
 const { isAdultCategory, isCamCategory } = require('../../services/catalog-lang.js');
 
 const CATEGORIES = [
@@ -73,6 +74,73 @@ test('runOnce: categories → most watched → every non-skipped category page 1
   assert.equal(result.warmed, 2);
   assert.equal(result.failed, 0);
   assert.equal(typeof result.ms, 'number');
+  warmer.stop();
+});
+
+test('runOnce prefers the forced refreshVodList / refreshMostWatched deps over the cached getters', async () => {
+  const { warmer, calls } = harness({
+    refreshMostWatched: async () => { calls.push('refresh-most-watched'); return { movies: [] }; },
+    refreshVodList: async (categoryId, page, sortby) => { calls.push(`refresh:${categoryId}:${page}:${sortby}`); return { movies: [] }; }
+  });
+  const result = await warmer.runOnce();
+  assert.deepEqual(calls, [
+    'categories',
+    'refresh-most-watched',
+    'refresh:5:1:added',
+    'refresh:33:1:added'
+  ], 'cached getVodList/getMostWatched are never called when forced deps exist');
+  assert.equal(result.warmed, 2);
+  assert.equal(result.failed, 0);
+  warmer.stop();
+});
+
+test('runOnce counts forced-refresh failures and keeps going', async () => {
+  const { warmer, calls, logger } = harness({
+    refreshMostWatched: async () => { calls.push('refresh-most-watched'); throw new Error('mw down'); },
+    refreshVodList: async (categoryId) => {
+      calls.push(`refresh:${categoryId}`);
+      if (categoryId === '33') throw new Error('portal 502');
+      return { movies: [] };
+    }
+  });
+  const result = await warmer.runOnce();
+  assert.deepEqual(calls, ['categories', 'refresh-most-watched', 'refresh:5', 'refresh:33']);
+  assert.equal(result.warmed, 1);
+  assert.equal(result.failed, 2);
+  assert.ok(logger.lines.some((l) => l.includes('mw down')));
+  assert.ok(logger.lines.some((l) => l.includes('portal 502')));
+  assert.ok(logger.lines.some((l) => /\[VOD WARM\] warmed 1 categories in \d+ ms \(2 failed\)/.test(l)));
+  warmer.stop();
+});
+
+test('startVodCacheWarmer throws when neither refreshVodList nor getVodList is provided', () => {
+  const timers = fakeTimers();
+  assert.throws(() => startVodCacheWarmer({
+    getCategories: async () => CATEGORIES,
+    getMostWatched: async () => ({}),
+    isSkippedCategory: () => false,
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn
+  }), /refreshVodList or getVodList/);
+});
+
+test('a real SWR cache stays fresh across warm runs (second run refetches instead of HITting)', async () => {
+  let current = 1_000_000;
+  const cache = createVodListCache({ now: () => current, logger: { error() {}, log() {} } });
+  let portalCalls = 0;
+  const fetchPage = async () => { portalCalls += 1; return { movies: [{ id: portalCalls }] }; };
+  const { warmer } = harness({
+    refreshMostWatched: () => cache.refresh(vodListKey('*', 1, 'top', ''), fetchPage),
+    refreshVodList: (categoryId, page, sortby) => cache.refresh(vodListKey(categoryId, page, sortby, ''), fetchPage)
+  });
+  await warmer.runOnce();
+  assert.equal(portalCalls, 3);
+  current += 240_000; // next tick, entries still fresh (ttl 5 min)
+  await warmer.runOnce();
+  assert.equal(portalCalls, 6, 'forced refresh refetched every page even though they were fresh');
+  const peeked = cache.peek(vodListKey('5', 1, 'added', ''));
+  assert.equal(peeked.ageMs, 0);
+  assert.equal(peeked.fresh, true);
   warmer.stop();
 });
 
