@@ -47,8 +47,8 @@ const QUALITIES = {
 const FILLER_TOKENS = new Set(['dub', 'dubbed', 'audio', 'version']);
 
 const YEAR_RE = /^(19|20)\d{2}$/;
-/** Trailing bracketed tag: "(...)" or "[...]" at the very end. */
-const TRAILING_TAG_RE = /\s*[(\[]([^()\[\]]*)[)\]]\s*$/;
+/** Trailing bracketed tag: "(...)" or "[...]" at the very end; brackets must match ("(Cam]" is not a tag). */
+const TRAILING_TAG_RE = /\s*(?:\(([^()\[\]]*)\)|\[([^()\[\]]*)\])\s*$/;
 /** Trailing " - ALL CAPS | CATEGORY" tail added by some portal lists. */
 const CATEGORY_SUFFIX_RE = /\s+-\s+([^a-z|]*\|[^a-z|]*)$/;
 /** Dangling separators left behind after stripping tags. */
@@ -112,7 +112,7 @@ export function parseDisplayTitle(rawName) {
   for (;;) {
     const match = TRAILING_TAG_RE.exec(rest);
     if (!match) break;
-    const parts = classifyTag(match[1]);
+    const parts = classifyTag(match[1] != null ? match[1] : match[2]);
     if (!parts) break;
     if (parts.language) result.language = parts.language;
     if (parts.quality) result.quality = parts.quality;

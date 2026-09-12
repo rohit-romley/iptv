@@ -335,6 +335,24 @@ test('keyboard: ArrowDown/Up move focus with wrap, Home/End jump, Escape closes 
   dropdown.close();
 });
 
+test('keyboard from a non-item target: ArrowDown → first, ArrowUp → last; Tab closes the menu (fix round 1)', async () => {
+  const { anchor, menu, dropdown } = await setup();
+  const items = menu.all('nav-dropdown-item');
+  const groupTitle = menu.all('nav-dropdown-group-title')[0];
+  dropdown.open();
+
+  focused = null;
+  menu.dispatch('keydown', { key: 'ArrowUp', target: groupTitle });
+  assert.equal(focused, items[items.length - 1], 'ArrowUp from a non-item lands on the last item');
+  menu.dispatch('keydown', { key: 'ArrowDown', target: groupTitle });
+  assert.equal(focused, items[0], 'ArrowDown from a non-item lands on the first item');
+
+  const ev = menu.dispatch('keydown', { key: 'Tab', target: items[0] });
+  assert.equal(menu.hidden, true, 'Tab closes so focus cannot leave an open menu');
+  assert.equal(ev.defaultPrevented, false, 'focus still moves naturally');
+  assert.equal(anchor.getAttribute('aria-expanded'), 'false');
+});
+
 test('click outside closes; clicks inside the menu or on the anchor do not', async () => {
   const { doc, anchor, menu, dropdown } = await setup();
   dropdown.open();
@@ -414,4 +432,13 @@ test('toast.css: bottom-centre pills by default, bottom-right from 768px, 200 ms
   assert.ok(has(ruleBodies(css, '.toast-success'), 'border-left-color: var(--success)'));
   assert.ok(css.includes('@keyframes toast-in'));
   assert.ok(css.includes('@keyframes toast-out'));
+  // Chrome 56 (TVIP) has no flex `gap`: spacing must come from margins.
+  assert.equal(/\bgap:/.test(css), false, 'no flex gap in toast.css');
+  assert.ok(has(ruleBodies(css, '.toast + .toast'), 'margin-top: 8px'));
+  assert.ok(has(ruleBodies(css, '.toast > * + *'), 'margin-left: 12px'));
+});
+
+test('nav.css: no flex gap (Chrome 56 safe)', () => {
+  const css = readCss('nav.css');
+  assert.equal(/\bgap:/.test(css), false);
 });

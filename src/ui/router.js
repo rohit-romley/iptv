@@ -16,12 +16,17 @@
  * only the callbacks whose part changed run, in the order tab → search →
  * title → player.
  *
- * closeTitle / exitPlayer / setSearch(null) use history.back() only for an
- * entry this router pushed itself; on a cold deep link (#/movies?title=5) they
- * replaceState instead so Back never leaves the app. A `suppress` flag makes
- * every set* a no-op while callbacks are dispatching, so the common
- * "onTitle(null) → modal.close() → router.closeTitle()" echo cannot pop a
- * second history entry.
+ * The router keeps a stack of the history entries it knows about (`stack[0]`
+ * is the entry that was current at start() or the last URL the user typed;
+ * everything above it was pushed by the router). closeTitle / exitPlayer /
+ * setSearch(null) unwind with history.go(-n) to the nearest entry below that
+ * matches the target route, skipping intermediate title / player entries
+ * (title opened over a title, player under a title, …) so those never
+ * re-fire onTitle / onPlayer. When no such entry exists (cold deep link
+ * #/movies?title=5, or a title opened over one) they replaceState instead so
+ * Back never leaves the app. A `suppress` flag makes every set* a no-op while
+ * callbacks are dispatching, so the common "onTitle(null) → modal.close() →
+ * router.closeTitle()" echo cannot pop a second history entry.
  */
 
 export const TABS = ['home', 'movies', 'series', 'my-list', 'live'];
@@ -101,21 +106,52 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
   let route = parseRoute(windowRef.location.hash);
   let started = false;
   let suppress = false;
-  /** Which parts of the current URL were pushed by this router (so Back is safe). */
-  const owned = { title: false, player: false, search: false };
+  /**
+   * History entries the router knows about, bottom → top; the top is `route`.
+   * `stack[0]` is the base entry (present at start() or typed by the user);
+   * entries above it were pushed by this router.
+   */
+  let stack = [route];
+  /** Entries popped by Back (ours or the user's), top = next Forward target. */
+  let forward = [];
   /** Tab to return to when the user closes a search the router pushed. */
   let tabBeforeSearch = 'home';
+
+  /** Run one callback; a throwing callback must not skip the others or wedge `suppress`. */
+  function invoke(callback, value) {
+    if (!callback) return;
+    try {
+      callback(value);
+    } catch (error) {
+      console.error('[router] callback failed', error);
+    }
+  }
 
   function dispatch(previous, next) {
     suppress = true;
     try {
-      if (previous.tab !== next.tab && onTab) onTab(next.tab);
-      if (previous.search !== next.search && onSearch) onSearch(next.search);
-      if (previous.titleId !== next.titleId && onTitle) onTitle(next.titleId);
-      if (previous.player !== next.player && onPlayer) onPlayer(next.player);
+      if (previous.tab !== next.tab) invoke(onTab, next.tab);
+      if (previous.search !== next.search) invoke(onSearch, next.search);
+      if (previous.titleId !== next.titleId) invoke(onTitle, next.titleId);
+      if (previous.player !== next.player) invoke(onPlayer, next.player);
     } finally {
       suppress = false;
     }
+  }
+
+  /** Reconcile the stack with a traversal the router did not initiate (Back / Forward / typed hash). */
+  function trackExternalChange(next) {
+    if (stack.length > 1 && sameRoute(stack[stack.length - 2], next)) {
+      forward.push(stack.pop());
+      return;
+    }
+    if (forward.length && sameRoute(forward[forward.length - 1], next)) {
+      stack.push(forward.pop());
+      return;
+    }
+    // Unknown position (typed hash, multi-step jump): this entry becomes the new base.
+    stack = [next];
+    forward = [];
   }
 
   function handleUrlChange() {
@@ -123,10 +159,7 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     if (sameRoute(route, next)) return;
     const previous = route;
     route = next;
-    // Anything that appeared from the outside was not pushed by us.
-    if (!next.titleId) owned.title = false;
-    if (!next.player) owned.player = false;
-    if (!next.search) owned.search = false;
+    trackExternalChange(next);
     dispatch(previous, next);
   }
 
@@ -134,18 +167,38 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     const hash = buildHash(next);
     if (hash === windowRef.location.hash) {
       route = next;
+      stack[stack.length - 1] = next;
       return;
     }
-    if (replace) windowRef.history.replaceState(null, '', hash);
-    else windowRef.history.pushState(null, '', hash);
+    if (replace) {
+      windowRef.history.replaceState(null, '', hash);
+      stack[stack.length - 1] = next;
+    } else {
+      windowRef.history.pushState(null, '', hash);
+      stack.push(next);
+      forward = [];
+    }
     route = next;
   }
 
-  /** Pop `steps` router-owned entries; `route` is updated optimistically so the popstate echo is a no-op. */
-  function popTo(next, steps) {
-    route = next;
-    if (steps === 1) windowRef.history.back();
-    else windowRef.history.go(-steps);
+  /**
+   * Leave the current title / player / search: unwind to the nearest entry
+   * below whose route equals `target` (history.go(-n), skipping nested title
+   * and player entries the router pushed), or replaceState when no such entry
+   * exists (cold deep link). `route` is updated optimistically so the popstate
+   * echo is a no-op and no callback fires for the app's own action.
+   */
+  function unwindTo(target) {
+    for (let index = stack.length - 2; index >= 0; index -= 1) {
+      if (!sameRoute(stack[index], target)) continue;
+      const steps = stack.length - 1 - index;
+      forward = forward.concat(stack.splice(index + 1).reverse());
+      route = target;
+      if (steps === 1) windowRef.history.back();
+      else windowRef.history.go(-steps);
+      return;
+    }
+    commit(target, { replace: true });
   }
 
   function start() {
@@ -154,12 +207,14 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     windowRef.addEventListener('hashchange', handleUrlChange);
     windowRef.addEventListener('popstate', handleUrlChange);
     route = parseRoute(windowRef.location.hash);
+    stack = [route];
+    forward = [];
     suppress = true;
     try {
-      if (onTab) onTab(route.tab);
-      if (route.search && onSearch) onSearch(route.search);
-      if (route.titleId && onTitle) onTitle(route.titleId);
-      if (route.player && onPlayer) onPlayer(route.player);
+      invoke(onTab, route.tab);
+      if (route.search) invoke(onSearch, route.search);
+      if (route.titleId) invoke(onTitle, route.titleId);
+      if (route.player) invoke(onPlayer, route.player);
     } finally {
       suppress = false;
     }
@@ -176,9 +231,6 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     if (suppress) return;
     const next = { tab: TABS.includes(tab) ? tab : 'home', search: null, titleId: null, player: false };
     if (sameRoute(route, next)) return;
-    owned.title = false;
-    owned.player = false;
-    owned.search = false;
     commit(next);
   }
 
@@ -187,39 +239,21 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     const titleId = String(id);
     if (route.titleId === titleId) return;
     commit({ ...route, titleId, player: false });
-    owned.title = true;
-    owned.player = false;
   }
 
   function closeTitle() {
     if (suppress || !route.titleId) return;
-    const next = { ...route, titleId: null, player: false };
-    if (owned.title) {
-      const steps = 1 + (route.player && owned.player ? 1 : 0);
-      owned.title = false;
-      owned.player = false;
-      popTo(next, steps);
-      return;
-    }
-    owned.player = false;
-    commit(next, { replace: true });
+    unwindTo({ ...route, titleId: null, player: false });
   }
 
   function enterPlayer() {
     if (suppress || route.player) return;
     commit({ ...route, player: true });
-    owned.player = true;
   }
 
   function exitPlayer() {
     if (suppress || !route.player) return;
-    const next = { ...route, player: false };
-    if (owned.player) {
-      owned.player = false;
-      popTo(next, 1);
-      return;
-    }
-    commit(next, { replace: true });
+    unwindTo({ ...route, player: false });
   }
 
   function setSearch(query) {
@@ -228,9 +262,6 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     if (term) {
       if (route.search == null) {
         tabBeforeSearch = route.tab;
-        owned.search = true;
-        owned.title = false;
-        owned.player = false;
         commit({ tab: 'home', search: term, titleId: null, player: false });
       } else {
         commit({ ...route, search: term }, { replace: true });
@@ -238,12 +269,7 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
       return;
     }
     if (route.search == null) return;
-    if (owned.search) {
-      owned.search = false;
-      popTo({ tab: tabBeforeSearch, search: null, titleId: null, player: false }, 1);
-      return;
-    }
-    commit({ tab: tabBeforeSearch, search: null, titleId: null, player: false }, { replace: true });
+    unwindTo({ tab: tabBeforeSearch, search: null, titleId: null, player: false });
   }
 
   function current() {

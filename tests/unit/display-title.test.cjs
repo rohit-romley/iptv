@@ -43,6 +43,15 @@ test('parseDisplayTitle: unknown parentheticals stay in the title', async () => 
   assert.equal(parseDisplayTitle('2012 (English)').year, null);
 });
 
+test('parseDisplayTitle: mismatched brackets are not a tag (fix round 1)', async () => {
+  const { parseDisplayTitle } = await import('../../src/utils/display-title.js');
+  assert.deepEqual(parseDisplayTitle('Some Movie (Cam]'), { title: 'Some Movie (Cam]', language: null, quality: null, year: null, categorySuffix: null });
+  assert.equal(parseDisplayTitle('Some Movie [Hindi)').title, 'Some Movie [Hindi)');
+  assert.equal(parseDisplayTitle('Some Movie [Hindi] (4K)').quality, '4K');
+  assert.equal(parseDisplayTitle('Some Movie [Hindi] (4K)').language, 'Hindi');
+  assert.equal(parseDisplayTitle('Some Movie [Hindi] (4K)').title, 'Some Movie');
+});
+
 test('parseDisplayTitle: never returns an empty title', async () => {
   const { parseDisplayTitle } = await import('../../src/utils/display-title.js');
   assert.equal(parseDisplayTitle('(English)').title, '(English)');

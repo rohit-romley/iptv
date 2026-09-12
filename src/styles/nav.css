@@ -37,7 +37,6 @@
     margin-top: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 0;
     min-width: 260px;
     max-width: calc(100vw - var(--nav-dropdown-left, 0px) - 16px);
     max-height: calc(100vh - 68px - 16px);

@@ -186,6 +186,23 @@ test('action button runs onClick then dismisses the toast', async (t) => {
   assert.equal(toasts(doc).length, 0);
 });
 
+test('a throwing action.onClick still dismisses the toast (fix round 1)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { showToast } = await import('../../src/ui/toast.js');
+  const doc = createDocumentStub();
+
+  showToast('Undo me', {
+    duration: 0,
+    action: { label: 'Undo', onClick: () => { throw new Error('undo failed'); } },
+    documentRef: doc
+  });
+  const [toast] = toasts(doc);
+  assert.throws(() => toast.find('toast-action').dispatch('click'), /undo failed/, 'the error still surfaces to the caller');
+  assert.equal(toast.classList.contains('is-leaving'), true, 'toast is not left sticky');
+  t.mock.timers.tick(200);
+  assert.equal(toasts(doc).length, 0);
+});
+
 test('unknown type falls back to info; message is set as text (never HTML)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { showToast } = await import('../../src/ui/toast.js');

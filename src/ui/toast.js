@@ -91,8 +91,12 @@ export function showToast(message, { type = 'info', duration = 3500, action = nu
   if (action && action.label) {
     const actionBtn = button(documentRef, 'toast-action', action.label);
     actionBtn.addEventListener('click', () => {
-      if (typeof action.onClick === 'function') action.onClick();
-      dismiss();
+      // A throwing handler must not leave the toast stuck on screen.
+      try {
+        if (typeof action.onClick === 'function') action.onClick();
+      } finally {
+        dismiss();
+      }
     });
     toast.appendChild(actionBtn);
   }

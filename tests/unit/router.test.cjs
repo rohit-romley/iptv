@@ -390,6 +390,187 @@ test('setTab drops title / player / search and openTitle drops an open player', 
   assert.equal(win.location.hash, '#/home');
 });
 
+// Fix round 1 (review-D Important): nested title / player entries.
+
+test('closeTitle on a title opened over another title unwinds to the title-less entry (no onTitle echo)', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.setTab('movies');
+  router.openTitle('2');
+  router.openTitle('3'); // More Like This from inside the modal
+  assert.equal(win.location.hash, '#/movies?title=3');
+  router.closeTitle();
+  assert.equal(win.location.hash, '#/movies', 'lands on the entry without a title');
+  assert.deepEqual(win.calls.go, [-2]);
+  assert.equal(win.entries.length, 4, 'the skipped title entry is still in browser history (forward)');
+  assert.deepEqual(rec.events, [], 'the previous title must not reopen');
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+
+  // The unwound entries are gone from the router's point of view: Back leaves the tab.
+  win.history.back();
+  assert.deepEqual(rec.events, [['tab', 'home']]);
+});
+
+test('closeTitle after title → player → another title unwinds past the player entry (no onPlayer(true))', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/movies');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.openTitle('2');
+  router.enterPlayer();
+  router.openTitle('3');
+  assert.equal(win.location.hash, '#/movies?title=3');
+  router.closeTitle();
+  assert.equal(win.location.hash, '#/movies');
+  assert.deepEqual(win.calls.go, [-3]);
+  assert.deepEqual(rec.events, [], 'closing a modal must never start a stream');
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+  assert.equal(win.calls.replace.length, 0);
+});
+
+test('exitPlayer after title → player → title → player pops only the top player entry', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.openTitle('2');
+  router.enterPlayer();
+  router.openTitle('3');
+  router.enterPlayer();
+  router.exitPlayer();
+  assert.equal(win.location.hash, '#/home?title=3');
+  assert.equal(win.calls.back, 1);
+  assert.deepEqual(rec.events, []);
+  router.closeTitle();
+  assert.equal(win.location.hash, '#/home');
+  assert.deepEqual(win.calls.go, [-1, -3]);
+  assert.deepEqual(rec.events, []);
+});
+
+test('setSearch(null) after a title was open unwinds past the title entry (no onTitle echo)', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/movies');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.openTitle('9');
+  router.setSearch('a');
+  assert.equal(win.location.hash, '#/search/a');
+  router.setSearch(null);
+  assert.equal(win.location.hash, '#/movies', 'returns to the tab the user searched from');
+  assert.deepEqual(win.calls.go, [-2]);
+  assert.deepEqual(rec.events, []);
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+});
+
+test('closeTitle on a title opened over a cold title deep link replaces instead of leaving the app', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/movies?title=5');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.openTitle('6');
+  router.closeTitle();
+  assert.equal(win.calls.back, 0);
+  assert.deepEqual(win.calls.go, []);
+  assert.deepEqual(win.calls.replace, ['#/movies']);
+  assert.equal(win.location.hash, '#/movies');
+  assert.deepEqual(rec.events, []);
+  assert.equal(win.entries.length, 2, 'only the one entry the router pushed exists');
+});
+
+test('Forward into a router-pushed title entry is tracked, so closeTitle pops it instead of replacing', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.openTitle('4');
+  win.history.back(); // user Back closes the modal
+  assert.deepEqual(rec.events, [['title', null]]);
+  win.history.go(1); // user Forward reopens it
+  assert.deepEqual(rec.events, [['title', null], ['title', '4']]);
+  rec.events.length = 0;
+
+  router.closeTitle();
+  assert.equal(win.calls.back, 2, 'popped, not replaced');
+  assert.equal(win.calls.replace.length, 0);
+  assert.equal(win.location.hash, '#/home');
+  assert.deepEqual(rec.events, []);
+});
+
+test('a hash typed by the user resets the router-owned history; closeTitle then replaces', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = recorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  router.openTitle('1');
+  rec.events.length = 0;
+
+  win.setHashFromUser('#/series?title=8');
+  assert.deepEqual(rec.events, [['tab', 'series'], ['title', '8']]);
+  rec.events.length = 0;
+  router.closeTitle();
+  assert.deepEqual(win.calls.replace, ['#/series']);
+  assert.equal(win.location.hash, '#/series');
+  assert.deepEqual(rec.events, []);
+});
+
+test('a throwing callback does not skip the remaining callbacks of the same traversal', async (t) => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const errors = t.mock.method(console, 'error', () => {});
+  const events = [];
+  const win = createWindowStub('#/home');
+  const router = createRouter({
+    windowRef: win,
+    onTab: (tab) => events.push(['tab', tab]),
+    onTitle: () => { throw new Error('boom'); },
+    onPlayer: (on) => events.push(['player', on]),
+    onSearch: (q) => events.push(['search', q])
+  });
+  router.start();
+  events.length = 0;
+
+  win.setHashFromUser('#/series?title=5&play=1');
+  assert.deepEqual(events, [['tab', 'series'], ['player', true]]);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: '5', player: true });
+
+  // The suppress flag is released: the app can navigate again.
+  router.setTab('home');
+  assert.equal(win.location.hash, '#/home');
+
+  // start() on a deep link is protected the same way.
+  const win2 = createWindowStub('#/movies?title=1&play=1');
+  const events2 = [];
+  createRouter({
+    windowRef: win2,
+    onTab: () => { throw new Error('boom'); },
+    onTitle: (id) => events2.push(['title', id]),
+    onPlayer: (on) => events2.push(['player', on])
+  }).start();
+  assert.deepEqual(events2, [['title', '1'], ['player', true]]);
+  assert.equal(errors.mock.callCount(), 2);
+});
+
 test('stop() removes the window listeners', async () => {
   const { createRouter } = await import('../../src/ui/router.js');
   const rec = recorder();

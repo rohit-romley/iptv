@@ -140,6 +140,8 @@ export function createCategoriesDropdown({
   }
 
   function onMenuKeydown(event) {
+    // -1 when the target is not an item (e.g. a group title clicked with the
+    // mouse): ArrowDown then starts at the first item, ArrowUp at the last.
     const index = items.indexOf(event.target);
     switch (event.key) {
       case 'ArrowDown':
@@ -148,7 +150,11 @@ export function createCategoriesDropdown({
         break;
       case 'ArrowUp':
         event.preventDefault();
-        focusItem(index - 1);
+        focusItem(index === -1 ? items.length - 1 : index - 1);
+        break;
+      case 'Tab':
+        // Let focus move on naturally, but never leave an open menu behind.
+        close();
         break;
       case 'Home':
         event.preventDefault();
