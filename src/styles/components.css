@@ -1367,10 +1367,42 @@
     padding: 4rem 2rem;
 }
 
+.empty-state.my-list-empty {
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
 .empty-state.my-list-empty p {
     font-size: 1.125rem;
     max-width: 32rem;
     line-height: 1.5;
+}
+
+/* QA D-6: empty My List → "Browse Home" call to action (Netflix-style pill). */
+.my-list-empty-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.75rem 1.75rem;
+    background: #fff;
+    color: #141414;
+    border: none;
+    border-radius: 4px;
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color 0.2s, transform 0.2s;
+}
+
+.my-list-empty-cta:hover {
+    background: rgba(255, 255, 255, 0.85);
+    transform: translateY(-1px);
+}
+
+.my-list-empty-cta:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 3px;
 }
 
 /* Watched check — always on the poster (Netflix-style). Toggle mark/unmark. */

@@ -77,6 +77,22 @@ class ApiService {
     return this.fetchJsonDeduped(url);
   }
 
+  /**
+   * One portal VOD record by id (`GET /api/vod/item/:id`) for deep links whose
+   * title is not in any client cache. The server answers `{ found, item }`
+   * with a portal-shaped `item` (`id, name, screenshot_uri, logo, year,
+   * category_id, category_name, director, actors, kind, tmdb_id`).
+   * @param {string|number} id portal VOD id
+   * @returns {Promise<object|null>} the item, or null when not found / 404 / network error
+   */
+  async fetchVodItem(id) {
+    if (id == null || String(id).trim() === '') return null;
+    const url = `/api/vod/item/${encodeURIComponent(String(id).trim())}`;
+    const data = await this.fetchJsonDeduped(url);
+    if (!data || data.found === false || !data.item || typeof data.item !== 'object') return null;
+    return data.item;
+  }
+
   async request(url, options = {}) {
     const fullUrl = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
     

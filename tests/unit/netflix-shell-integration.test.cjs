@@ -173,7 +173,11 @@ test('F2-3 title deep links resolve from cache and never block the modal', () =>
   const open = method('openTitleById');
   assert.match(open, /vodState\.findCachedMovieById/);
   assert.match(open, /storageService\.findCachedVodMovieById/);
-  assert.match(open, /name: 'Loading…'/, 'unknown id still opens the sheet, then hydrates');
+  // QA D-7: unknown ids are looked up on the portal; the last-resort placeholder
+  // has an empty name (the modal fills it from /meta) — never "Loading…".
+  assert.match(open, /apiService\.fetchVodItem\(key\)/);
+  assert.match(open, /name: '', __unresolved: true/, 'unknown id still opens the sheet, then hydrates');
+  assert.doesNotMatch(open, /Loading…/);
   assert.match(open, /this\.openDetailOverlay\(/);
 });
 
@@ -383,6 +387,8 @@ test('F2-9 tab scroll positions are remembered per route tab and restored after 
   assert.match(grid, /id="grid-back-btn"/);
   assert.match(grid, /formatCategoryRowTitle\(category\.title\)/);
   assert.match(grid, /this\.handleCategoryTab\(this\.currentBrowseFilter \|\| 'all'\)/);
+  // QA D-3: the grid has its own #/category/<id> entry; Back unwinds it.
+  assert.match(grid, /this\.router\?\.exitCategory\(/);
 });
 
 // ---------------------------------------------------------------------------

@@ -1,10 +1,19 @@
 /**
- * Player chrome title from portal fields already on the item.
- * Never invents season/episode text — missing optional parts are omitted.
+ * Player chrome title from portal fields already on the item, cleaned the
+ * Netflix way. Never invents season/episode text — missing optional parts
+ * are omitted.
  *
- * Movie: name
- * Episode: series name + S{season_number} E{number|episode_id} {ename|name}
+ * Movie:   `A Boyfriend to Die For`             (language / quality tags stripped)
+ * Episode: `Reacher · S1:E4 In a Tree`           (series · S{season}:E{episode} {name})
+ *
+ * The episode name is, in order: the explicit `episodeName` argument (the
+ * app's TMDB season-meta cache lookup), `episode.tmdb.name` (attached by the
+ * detail modal), then the portal `ename` / `name` with trailing dates
+ * stripped, then `Episode N`.
  */
+
+import { displayTitle } from './display-title.js';
+import { episodeDisplayName } from './detail-meta.js';
 
 function text(value) {
   if (value == null) return '';
@@ -17,30 +26,61 @@ function numericToken(value) {
   return Number.isFinite(number) ? String(number) : null;
 }
 
+/**
+ * `S1:E4` / `S1` / `E4` / '' from the portal season + episode records.
+ * @param {object|null|undefined} season portal season (`season_number`)
+ * @param {object|null|undefined} episode portal episode (`number`, else `episode_id`)
+ * @returns {string}
+ */
 function episodeCode(season, episode) {
-  const parts = [];
   const seasonNumber = numericToken(season && season.season_number);
   const episodeNumber = numericToken(
     episode && (episode.number != null && episode.number !== ''
       ? episode.number
       : episode.episode_id)
   );
-  if (seasonNumber != null) parts.push(`S${seasonNumber}`);
-  if (episodeNumber != null) parts.push(`E${episodeNumber}`);
-  return parts.join(' ');
+  if (seasonNumber != null && episodeNumber != null) return `S${seasonNumber}:E${episodeNumber}`;
+  if (seasonNumber != null) return `S${seasonNumber}`;
+  if (episodeNumber != null) return `E${episodeNumber}`;
+  return '';
 }
 
-function episodeName(episode) {
-  return text(episode && episode.ename) || text(episode && episode.name);
+/**
+ * Best episode name available without a network call.
+ * @param {object|null|undefined} episode
+ * @param {string|null|undefined} override TMDB name resolved by the caller
+ * @returns {string} '' when nothing usable exists (e.g. no number either)
+ */
+function episodeLabelName(episode, override) {
+  const forced = text(override);
+  if (forced) return forced;
+  if (!episode || typeof episode !== 'object') return '';
+  const tmdbName = text(episode.tmdb && episode.tmdb.name);
+  if (tmdbName) return tmdbName;
+  const raw = text(episode.ename) || text(episode.name);
+  // episodeDisplayName strips trailing `(2024-01-03)` dates and falls back to `Episode N`.
+  return episodeDisplayName({ ...episode, name: raw, tmdb: null });
 }
 
-export function formatPlayerTitle({ movie, series, season, episode } = {}) {
+/**
+ * @param {{
+ *   movie?: object|null,
+ *   series?: object|null,
+ *   season?: object|null,
+ *   episode?: object|null,
+ *   episodeName?: string|null
+ * }} [input]
+ * @returns {string}
+ */
+export function formatPlayerTitle({ movie, series, season, episode, episodeName } = {}) {
   if (movie) {
-    return text(movie.name);
+    return displayTitle(movie);
   }
 
-  const seriesName = text(series && series.name);
-  const label = [episodeCode(season, episode), episodeName(episode)].filter(Boolean).join(' ');
+  const seriesName = displayTitle(series);
+  const label = [episodeCode(season, episode), episodeLabelName(episode, episodeName)]
+    .filter(Boolean)
+    .join(' ');
   return [seriesName, label].filter(Boolean).join(' · ');
 }
 

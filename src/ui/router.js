@@ -3,6 +3,7 @@
  *
  * Grammar:
  *   #/home | #/movies | #/series | #/my-list | #/live      → tab
+ *   #/category/<id>                                        → category grid (tab is null)
  *   #/search/<encoded query>                               → search (tab is 'home')
  *   ?title=<id>                                            → detail modal
  *   &play=1                                                → player open
@@ -13,25 +14,27 @@
  * WITHOUT echoing callbacks — the app already performed the action. Callbacks
  * fire only for URL-driven changes: start(), browser Back / Forward, a hash
  * typed by the user. On those, the previous and next routes are diffed and
- * only the callbacks whose part changed run, in the order tab → search →
- * title → player.
+ * only the callbacks whose part changed run, in the order tab → category →
+ * search → title → player. `onTab` never fires with a null tab (category
+ * routes have none); `onCategory(null)` fires when a category route is left
+ * for a tab route, after that tab's `onTab`.
  *
  * The router keeps a stack of the history entries it knows about (`stack[0]`
  * is the entry that was current at start() or the last URL the user typed;
  * everything above it was pushed by the router). closeTitle / exitPlayer /
- * setSearch(null) unwind with history.go(-n) to the nearest entry below that
- * matches the target route, skipping intermediate title / player entries
- * (title opened over a title, player under a title, …) so those never
- * re-fire onTitle / onPlayer. When no such entry exists (cold deep link
- * #/movies?title=5, or a title opened over one) they replaceState instead so
- * Back never leaves the app. A `suppress` flag makes every set* a no-op while
- * callbacks are dispatching, so the common "onTitle(null) → modal.close() →
- * router.closeTitle()" echo cannot pop a second history entry.
+ * exitCategory / setSearch(null) unwind with history.go(-n) to the nearest
+ * entry below that matches the target route, skipping intermediate title /
+ * player entries (title opened over a title, player under a title, …) so
+ * those never re-fire onTitle / onPlayer. When no such entry exists (cold
+ * deep link #/movies?title=5, or a title opened over one) they replaceState
+ * instead so Back never leaves the app. A `suppress` flag makes every set* a
+ * no-op while callbacks are dispatching, so the common "onTitle(null) →
+ * modal.close() → router.closeTitle()" echo cannot pop a second history entry.
  */
 
 export const TABS = ['home', 'movies', 'series', 'my-list', 'live'];
 
-const DEFAULT_ROUTE = { tab: 'home', search: null, titleId: null, player: false };
+const DEFAULT_ROUTE = { tab: 'home', search: null, titleId: null, player: false, categoryId: null };
 
 function safeDecode(value) {
   try {
@@ -43,7 +46,7 @@ function safeDecode(value) {
 
 /**
  * @param {string|null|undefined} hash e.g. window.location.hash
- * @returns {{ tab: string, search: string|null, titleId: string|null, player: boolean }}
+ * @returns {{ tab: string|null, search: string|null, titleId: string|null, player: boolean, categoryId: string|null }}
  */
 export function parseRoute(hash) {
   const route = { ...DEFAULT_ROUTE };
@@ -60,6 +63,12 @@ export function parseRoute(hash) {
   if (head === 'search') {
     const term = safeDecode(segments.slice(1).join('/')).trim();
     route.search = term || null;
+  } else if (head === 'category') {
+    const id = safeDecode(segments.slice(1).join('/')).trim();
+    if (id) {
+      route.categoryId = id;
+      route.tab = null;
+    }
   } else if (TABS.includes(head)) {
     route.tab = head;
   }
@@ -74,14 +83,21 @@ export function parseRoute(hash) {
 }
 
 /**
- * @param {{ tab?: string, search?: string|null, titleId?: string|number|null, player?: boolean }} route
+ * Search beats category beats tab: a route can only be one of the three.
+ * @param {{ tab?: string|null, search?: string|null, titleId?: string|number|null, player?: boolean, categoryId?: string|number|null }} route
  * @returns {string} hash including the leading '#'
  */
-export function buildHash({ tab, search, titleId, player } = {}) {
+export function buildHash({ tab, search, titleId, player, categoryId } = {}) {
   const term = search == null ? '' : String(search).trim();
-  let hash = term
-    ? `#/search/${encodeURIComponent(term)}`
-    : `#/${TABS.includes(tab) ? tab : 'home'}`;
+  const category = categoryId == null ? '' : String(categoryId).trim();
+  let hash;
+  if (term) {
+    hash = `#/search/${encodeURIComponent(term)}`;
+  } else if (category) {
+    hash = `#/category/${encodeURIComponent(category)}`;
+  } else {
+    hash = `#/${TABS.includes(tab) ? tab : 'home'}`;
+  }
   const query = [];
   if (titleId != null && String(titleId) !== '') query.push(`title=${encodeURIComponent(String(titleId))}`);
   if (player) query.push('play=1');
@@ -90,19 +106,29 @@ export function buildHash({ tab, search, titleId, player } = {}) {
 }
 
 function sameRoute(a, b) {
-  return a.tab === b.tab && a.search === b.search && a.titleId === b.titleId && a.player === b.player;
+  return a.tab === b.tab
+    && a.search === b.search
+    && a.titleId === b.titleId
+    && a.player === b.player
+    && a.categoryId === b.categoryId;
+}
+
+/** Route for a plain tab view (no search / category / title / player). */
+function tabRoute(tab) {
+  return { tab: TABS.includes(tab) ? tab : 'home', search: null, titleId: null, player: false, categoryId: null };
 }
 
 /**
  * @param {{
  *   windowRef?: Window,
  *   onTab?: (tab: string) => void,
+ *   onCategory?: (categoryId: string|null) => void,
  *   onTitle?: (titleId: string|null) => void,
  *   onPlayer?: (open: boolean) => void,
  *   onSearch?: (query: string|null) => void
  * }} options
  */
-export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onSearch } = {}) {
+export function createRouter({ windowRef = window, onTab, onCategory, onTitle, onPlayer, onSearch } = {}) {
   let route = parseRoute(windowRef.location.hash);
   let started = false;
   let suppress = false;
@@ -114,8 +140,8 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
   let stack = [route];
   /** Entries popped by Back (ours or the user's), top = next Forward target. */
   let forward = [];
-  /** Tab to return to when the user closes a search the router pushed. */
-  let tabBeforeSearch = 'home';
+  /** Tab (or category grid) to return to when the user closes a search the router pushed. */
+  let baseBeforeSearch = { tab: 'home', categoryId: null };
 
   /** Run one callback; a throwing callback must not skip the others or wedge `suppress`. */
   function invoke(callback, value) {
@@ -130,7 +156,8 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
   function dispatch(previous, next) {
     suppress = true;
     try {
-      if (previous.tab !== next.tab) invoke(onTab, next.tab);
+      if (previous.tab !== next.tab && next.tab != null) invoke(onTab, next.tab);
+      if (previous.categoryId !== next.categoryId) invoke(onCategory, next.categoryId);
       if (previous.search !== next.search) invoke(onSearch, next.search);
       if (previous.titleId !== next.titleId) invoke(onTitle, next.titleId);
       if (previous.player !== next.player) invoke(onPlayer, next.player);
@@ -182,11 +209,12 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
   }
 
   /**
-   * Leave the current title / player / search: unwind to the nearest entry
-   * below whose route equals `target` (history.go(-n), skipping nested title
-   * and player entries the router pushed), or replaceState when no such entry
-   * exists (cold deep link). `route` is updated optimistically so the popstate
-   * echo is a no-op and no callback fires for the app's own action.
+   * Leave the current title / player / search / category: unwind to the
+   * nearest entry below whose route equals `target` (history.go(-n), skipping
+   * nested title and player entries the router pushed), or replaceState when
+   * no such entry exists (cold deep link). `route` is updated optimistically
+   * so the popstate echo is a no-op and no callback fires for the app's own
+   * action.
    */
   function unwindTo(target) {
     for (let index = stack.length - 2; index >= 0; index -= 1) {
@@ -211,7 +239,8 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     forward = [];
     suppress = true;
     try {
-      invoke(onTab, route.tab);
+      if (route.categoryId) invoke(onCategory, route.categoryId);
+      else invoke(onTab, route.tab);
       if (route.search) invoke(onSearch, route.search);
       if (route.titleId) invoke(onTitle, route.titleId);
       if (route.player) invoke(onPlayer, route.player);
@@ -229,9 +258,35 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
 
   function setTab(tab) {
     if (suppress) return;
-    const next = { tab: TABS.includes(tab) ? tab : 'home', search: null, titleId: null, player: false };
+    const next = tabRoute(tab);
     if (sameRoute(route, next)) return;
     commit(next);
+  }
+
+  /**
+   * The app opened a category grid (Categories dropdown / See all / sidebar):
+   * push `#/category/<id>`. Title / player / search are dropped — the grid is
+   * a fresh top-level view.
+   * @param {string|number|null|undefined} id
+   */
+  function setCategory(id) {
+    if (suppress || id == null || String(id).trim() === '') return;
+    const categoryId = String(id).trim();
+    const next = { tab: null, search: null, titleId: null, player: false, categoryId };
+    if (sameRoute(route, next)) return;
+    commit(next);
+  }
+
+  /**
+   * The grid's ← Back: unwind to the tab entry below the grid when the router
+   * pushed the grid over it (browser history.back semantics), else replace
+   * the URL with that tab so a cold `#/category/<id>` deep link never leaves
+   * the app. No-op when the current route is not a category.
+   * @param {string} tab the tab view the app rendered
+   */
+  function exitCategory(tab) {
+    if (suppress || !route.categoryId) return;
+    unwindTo(tabRoute(tab));
   }
 
   function openTitle(id) {
@@ -261,22 +316,37 @@ export function createRouter({ windowRef = window, onTab, onTitle, onPlayer, onS
     const term = query == null ? '' : String(query).trim();
     if (term) {
       if (route.search == null) {
-        tabBeforeSearch = route.tab;
-        commit({ tab: 'home', search: term, titleId: null, player: false });
+        baseBeforeSearch = { tab: route.tab, categoryId: route.categoryId };
+        commit({ tab: 'home', search: term, titleId: null, player: false, categoryId: null });
       } else {
         commit({ ...route, search: term }, { replace: true });
       }
       return;
     }
     if (route.search == null) return;
-    unwindTo({ tab: tabBeforeSearch, search: null, titleId: null, player: false });
+    const base = baseBeforeSearch.categoryId
+      ? { tab: null, search: null, titleId: null, player: false, categoryId: baseBeforeSearch.categoryId }
+      : tabRoute(baseBeforeSearch.tab);
+    unwindTo(base);
   }
 
   function current() {
     return { ...route };
   }
 
-  return { start, stop, setTab, openTitle, closeTitle, enterPlayer, exitPlayer, setSearch, current };
+  return {
+    start,
+    stop,
+    setTab,
+    setCategory,
+    exitCategory,
+    openTitle,
+    closeTitle,
+    enterPlayer,
+    exitPlayer,
+    setSearch,
+    current
+  };
 }
 
 export default { TABS, parseRoute, buildHash, createRouter };

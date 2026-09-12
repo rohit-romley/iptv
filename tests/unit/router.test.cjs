@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 
 // Task D: hash router (tab / search / title / player) with history semantics.
 
-const HOME = { tab: 'home', search: null, titleId: null, player: false };
+const HOME = { tab: 'home', search: null, titleId: null, player: false, categoryId: null };
 
 /**
  * Minimal window stub: a hash-only history that behaves like the browser for
@@ -84,20 +84,20 @@ test('TABS lists the five top-level tabs in nav order', async () => {
 
 test('parseRoute: grammar from the brief', async () => {
   const { parseRoute } = await import('../../src/ui/router.js');
-  assert.deepEqual(parseRoute('#/movies'), { tab: 'movies', search: null, titleId: null, player: false });
-  assert.deepEqual(parseRoute('#/search/rea%20cher'), { tab: 'home', search: 'rea cher', titleId: null, player: false });
-  assert.deepEqual(parseRoute('#/series?title=100611'), { tab: 'series', search: null, titleId: '100611', player: false });
-  assert.deepEqual(parseRoute('#/home?title=1&play=1'), { tab: 'home', search: null, titleId: '1', player: true });
-  assert.deepEqual(parseRoute('#/live?play=1'), { tab: 'live', search: null, titleId: null, player: true });
-  assert.deepEqual(parseRoute('#/my-list'), { tab: 'my-list', search: null, titleId: null, player: false });
+  assert.deepEqual(parseRoute('#/movies'), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
+  assert.deepEqual(parseRoute('#/search/rea%20cher'), { tab: 'home', search: 'rea cher', titleId: null, player: false, categoryId: null });
+  assert.deepEqual(parseRoute('#/series?title=100611'), { tab: 'series', search: null, titleId: '100611', player: false, categoryId: null });
+  assert.deepEqual(parseRoute('#/home?title=1&play=1'), { tab: 'home', search: null, titleId: '1', player: true, categoryId: null });
+  assert.deepEqual(parseRoute('#/live?play=1'), { tab: 'live', search: null, titleId: null, player: true, categoryId: null });
+  assert.deepEqual(parseRoute('#/my-list'), { tab: 'my-list', search: null, titleId: null, player: false, categoryId: null });
   assert.deepEqual(parseRoute(''), HOME);
   assert.deepEqual(parseRoute('#'), HOME);
   assert.deepEqual(parseRoute('#/'), HOME);
   assert.deepEqual(parseRoute('#/nonsense'), HOME);
   assert.deepEqual(parseRoute(null), HOME);
   // Tolerant of a missing leading slash and of a search with a title.
-  assert.deepEqual(parseRoute('#movies'), { tab: 'movies', search: null, titleId: null, player: false });
-  assert.deepEqual(parseRoute('#/search/foo?title=9'), { tab: 'home', search: 'foo', titleId: '9', player: false });
+  assert.deepEqual(parseRoute('#movies'), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
+  assert.deepEqual(parseRoute('#/search/foo?title=9'), { tab: 'home', search: 'foo', titleId: '9', player: false, categoryId: null });
   // Empty search term is not a search.
   assert.deepEqual(parseRoute('#/search/'), HOME);
   // Malformed percent-encoding does not throw.
@@ -113,15 +113,15 @@ test('buildHash <-> parseRoute round-trips', async () => {
   assert.equal(buildHash({ tab: 'bogus' }), '#/home');
   assert.equal(buildHash({ tab: 'home', search: 'rea cher' }), '#/search/rea%20cher');
   assert.equal(buildHash({ tab: 'series', titleId: '100611' }), '#/series?title=100611');
-  assert.equal(buildHash({ tab: 'home', titleId: 1, player: true }), '#/home?title=1&play=1');
-  assert.equal(buildHash({ tab: 'live', player: true }), '#/live?play=1');
+  assert.equal(buildHash({ tab: 'home', titleId: 1, player: true, categoryId: null }), '#/home?title=1&play=1');
+  assert.equal(buildHash({ tab: 'live', player: true, categoryId: null }), '#/live?play=1');
   const routes = [
-    { tab: 'home', search: null, titleId: null, player: false },
-    { tab: 'movies', search: null, titleId: '42', player: false },
-    { tab: 'series', search: null, titleId: '7', player: true },
-    { tab: 'live', search: null, titleId: null, player: true },
-    { tab: 'home', search: 'star trek: strange & new', titleId: null, player: false },
-    { tab: 'home', search: 'foo', titleId: '9', player: false }
+    { tab: 'home', search: null, titleId: null, player: false, categoryId: null },
+    { tab: 'movies', search: null, titleId: '42', player: false, categoryId: null },
+    { tab: 'series', search: null, titleId: '7', player: true, categoryId: null },
+    { tab: 'live', search: null, titleId: null, player: true, categoryId: null },
+    { tab: 'home', search: 'star trek: strange & new', titleId: null, player: false, categoryId: null },
+    { tab: 'home', search: 'foo', titleId: '9', player: false, categoryId: null }
   ];
   for (const route of routes) {
     assert.deepEqual(parseRoute(buildHash(route)), route, JSON.stringify(route));
@@ -176,7 +176,7 @@ test('set*/open*/enter* update the URL without echoing callbacks; Back fires onl
   assert.equal(win.location.hash, '#/movies?title=42&play=1');
   assert.deepEqual(win.calls.push, ['#/movies', '#/movies?title=42', '#/movies?title=42&play=1']);
   assert.deepEqual(rec.events, [], 'app-initiated changes never echo back');
-  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: '42', player: true });
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: '42', player: true, categoryId: null });
   // Re-opening the title that is already playing is ignored (callers exitPlayer first).
   router.openTitle(42);
   assert.equal(win.calls.push.length, 3);
@@ -218,7 +218,7 @@ test('user-typed hash with several changes fires callbacks in tab, search, title
   // Unchanged hash re-fired by the browser (hashchange + popstate for one traversal) is a no-op.
   win.fireTraversal();
   assert.deepEqual(rec.events, []);
-  assert.deepEqual(router.current(), { tab: 'home', search: 'foo', titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'home', search: 'foo', titleId: null, player: false, categoryId: null });
 });
 
 test('closeTitle / exitPlayer call history.back only when that part is in state and was pushed by the router', async () => {
@@ -276,7 +276,7 @@ test('cold deep link: closeTitle / exitPlayer replace the URL instead of leaving
   assert.equal(win.calls.back, 0);
   assert.equal(win.location.hash, '#/movies');
   assert.deepEqual(rec.events, []);
-  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
   assert.equal(win.entries.length, 1, 'no history entries were added');
 });
 
@@ -335,13 +335,13 @@ test('setSearch: first keystroke pushes, typing replaces, clearing returns to th
   assert.equal(win.calls.push.length, 1, 'typing does not spam history');
   assert.equal(win.calls.replace.length, 2);
   assert.deepEqual(rec.events, []);
-  assert.deepEqual(router.current(), { tab: 'home', search: 'rea cher', titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'home', search: 'rea cher', titleId: null, player: false, categoryId: null });
 
   router.setSearch(null);
   assert.equal(win.location.hash, '#/series', 'closing search restores the tab the user was on');
   assert.equal(win.calls.back, 1);
   assert.deepEqual(rec.events, []);
-  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: null, player: false, categoryId: null });
 
   router.setSearch('   ');
   assert.equal(win.calls.push.length, 1, 'blank query is treated as no search');
@@ -374,7 +374,7 @@ test('setTab drops title / player / search and openTitle drops an open player', 
   router.enterPlayer();
   router.setTab('my-list');
   assert.equal(win.location.hash, '#/my-list');
-  assert.deepEqual(router.current(), { tab: 'my-list', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'my-list', search: null, titleId: null, player: false, categoryId: null });
 
   router.setSearch('q');
   router.setTab('live');
@@ -409,7 +409,7 @@ test('closeTitle on a title opened over another title unwinds to the title-less 
   assert.deepEqual(win.calls.go, [-2]);
   assert.equal(win.entries.length, 4, 'the skipped title entry is still in browser history (forward)');
   assert.deepEqual(rec.events, [], 'the previous title must not reopen');
-  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
 
   // The unwound entries are gone from the router's point of view: Back leaves the tab.
   win.history.back();
@@ -432,7 +432,7 @@ test('closeTitle after title → player → another title unwinds past the playe
   assert.equal(win.location.hash, '#/movies');
   assert.deepEqual(win.calls.go, [-3]);
   assert.deepEqual(rec.events, [], 'closing a modal must never start a stream');
-  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
   assert.equal(win.calls.replace.length, 0);
 });
 
@@ -473,7 +473,7 @@ test('setSearch(null) after a title was open unwinds past the title entry (no on
   assert.equal(win.location.hash, '#/movies', 'returns to the tab the user searched from');
   assert.deepEqual(win.calls.go, [-2]);
   assert.deepEqual(rec.events, []);
-  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false });
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
 });
 
 test('closeTitle on a title opened over a cold title deep link replaces instead of leaving the app', async () => {
@@ -552,7 +552,7 @@ test('a throwing callback does not skip the remaining callbacks of the same trav
   win.setHashFromUser('#/series?title=5&play=1');
   assert.deepEqual(events, [['tab', 'series'], ['player', true]]);
   assert.equal(errors.mock.callCount(), 1);
-  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: '5', player: true });
+  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: '5', player: true, categoryId: null });
 
   // The suppress flag is released: the app can navigate again.
   router.setTab('home');
@@ -569,6 +569,168 @@ test('a throwing callback does not skip the remaining callbacks of the same trav
   }).start();
   assert.deepEqual(events2, [['title', '1'], ['player', true]]);
   assert.equal(errors.mock.callCount(), 2);
+});
+
+// QA D-3: category grid route (#/category/<id>).
+
+const CATEGORY_5 = { tab: null, search: null, titleId: null, player: false, categoryId: '5' };
+
+function categoryRecorder() {
+  const rec = recorder();
+  rec.handlers.onCategory = (id) => rec.events.push(['category', id]);
+  return rec;
+}
+
+test('parseRoute / buildHash: #/category/<id> carries categoryId with a null tab and combines with ?title / &play', async () => {
+  const { parseRoute, buildHash } = await import('../../src/ui/router.js');
+  assert.deepEqual(parseRoute('#/category/5'), CATEGORY_5);
+  assert.deepEqual(parseRoute('#/category/5?title=9&play=1'), { ...CATEGORY_5, titleId: '9', player: true });
+  assert.deepEqual(parseRoute('#/category/a%2Fb'), { ...CATEGORY_5, categoryId: 'a/b' });
+  // An empty id is not a category route.
+  assert.deepEqual(parseRoute('#/category/'), HOME);
+  assert.deepEqual(parseRoute('#/category'), HOME);
+
+  assert.equal(buildHash({ categoryId: '5' }), '#/category/5');
+  assert.equal(buildHash({ categoryId: 5, titleId: 9, player: true }), '#/category/5?title=9&play=1');
+  assert.equal(buildHash({ tab: 'series', categoryId: '5' }), '#/category/5', 'category wins over the tab');
+  assert.equal(buildHash({ search: 'foo', categoryId: '5' }), '#/search/foo', 'search wins over the category');
+  for (const route of [CATEGORY_5, { ...CATEGORY_5, titleId: '9', player: true }]) {
+    assert.deepEqual(parseRoute(buildHash(route)), route, JSON.stringify(route));
+  }
+});
+
+test('setCategory pushes #/category/<id> silently; Back fires onTab + onCategory(null); Forward fires onCategory(id)', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = categoryRecorder();
+  const win = createWindowStub('#/series');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.setCategory('5');
+  router.setCategory(5); // same-state call is a no-op
+  assert.equal(win.location.hash, '#/category/5');
+  assert.deepEqual(win.calls.push, ['#/category/5']);
+  assert.deepEqual(rec.events, [], 'app-initiated changes never echo back');
+  assert.deepEqual(router.current(), CATEGORY_5);
+
+  // A title opens over the grid and keeps the category in the URL.
+  router.openTitle('9');
+  assert.equal(win.location.hash, '#/category/5?title=9');
+  router.closeTitle();
+  assert.equal(win.location.hash, '#/category/5');
+  assert.deepEqual(rec.events, []);
+
+  // Browser Back: the tab view returns. onTab carries the tab, onCategory(null) follows.
+  win.history.back();
+  assert.deepEqual(rec.events, [['tab', 'series'], ['category', null]]);
+  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: null, player: false, categoryId: null });
+
+  // Forward: only the category fires (the tab is null on a category route).
+  win.history.go(1);
+  assert.deepEqual(rec.events.slice(2), [['category', '5']]);
+  assert.deepEqual(router.current(), CATEGORY_5);
+
+  // Category → category (typed hash or See all from a grid): onCategory only.
+  rec.events.length = 0;
+  router.setCategory('6');
+  assert.equal(win.location.hash, '#/category/6');
+  win.history.back();
+  assert.deepEqual(rec.events, [['category', '5']]);
+
+  // setTab leaves the grid and clears the category.
+  router.setTab('movies');
+  assert.equal(win.location.hash, '#/movies');
+  assert.deepEqual(router.current(), { tab: 'movies', search: null, titleId: null, player: false, categoryId: null });
+});
+
+test('start() on a cold #/category/<id> deep link fires onCategory instead of onTab', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = categoryRecorder();
+  const win = createWindowStub('#/category/12?title=3');
+  createRouter({ windowRef: win, ...rec.handlers }).start();
+  assert.deepEqual(rec.events, [['category', '12'], ['title', '3']]);
+});
+
+test('exitCategory unwinds to the previous tab entry when the router pushed the grid, else replaces', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = categoryRecorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.setTab('series');
+  router.setCategory('5');
+  router.openTitle('9'); // title over the grid; leaving the grid drops it too
+  router.exitCategory('series');
+  assert.equal(win.location.hash, '#/series', 'history.back()-style unwind to our own entry');
+  assert.deepEqual(win.calls.go, [-2]);
+  assert.equal(win.calls.replace.length, 0);
+  assert.deepEqual(rec.events, [], 'the app already rendered the tab; no echo');
+  assert.deepEqual(router.current(), { tab: 'series', search: null, titleId: null, player: false, categoryId: null });
+
+  // Not on a category: no-op.
+  router.exitCategory('series');
+  assert.deepEqual(win.calls.go, [-2]);
+
+  // Cold deep link: nothing below → replaceState to the requested tab.
+  const win2 = createWindowStub('#/category/7');
+  const router2 = createRouter({ windowRef: win2, ...categoryRecorder().handlers });
+  router2.start();
+  router2.exitCategory('home');
+  assert.equal(win2.calls.back, 0);
+  assert.deepEqual(win2.calls.replace, ['#/home']);
+  assert.equal(win2.location.hash, '#/home');
+  assert.deepEqual(router2.current(), HOME);
+
+  // The tab the user was on before the grid is what a bogus tab falls back from.
+  const win3 = createWindowStub('#/category/7');
+  const router3 = createRouter({ windowRef: win3, ...categoryRecorder().handlers });
+  router3.start();
+  router3.exitCategory('bogus');
+  assert.equal(win3.location.hash, '#/home');
+});
+
+test('search over a grid returns to the grid when closed; setSearch clears the category in the URL', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const rec = categoryRecorder();
+  const win = createWindowStub('#/home');
+  const router = createRouter({ windowRef: win, ...rec.handlers });
+  router.start();
+  rec.events.length = 0;
+
+  router.setCategory('5');
+  router.setSearch('foo');
+  assert.equal(win.location.hash, '#/search/foo');
+  assert.equal(router.current().categoryId, null);
+  router.setSearch(null);
+  assert.equal(win.location.hash, '#/category/5', 'closing the search lands back on the grid');
+  assert.deepEqual(router.current(), CATEGORY_5);
+  assert.deepEqual(rec.events, []);
+});
+
+test('re-entrancy guard covers setCategory / exitCategory', async () => {
+  const { createRouter } = await import('../../src/ui/router.js');
+  const win = createWindowStub('#/home');
+  let router;
+  const events = [];
+  router = createRouter({
+    windowRef: win,
+    onTab: (tab) => events.push(['tab', tab]),
+    onCategory: (id) => {
+      events.push(['category', id]);
+      router.setCategory('99'); // app echo — must not navigate
+      router.exitCategory('home');
+    }
+  });
+  router.start();
+  events.length = 0;
+  win.setHashFromUser('#/category/5');
+  assert.deepEqual(events, [['category', '5']]);
+  assert.equal(win.location.hash, '#/category/5');
+  assert.equal(win.calls.push.length, 0);
+  assert.equal(win.calls.replace.length, 0);
 });
 
 test('stop() removes the window listeners', async () => {

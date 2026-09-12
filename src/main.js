@@ -228,6 +228,19 @@ class IPTVApp {
     this.currentPlaybackSeason = null;
     this.currentPlaybackEpisode = null;
     this.seasonEpisodeCache = {};
+    // QA D-1: TMDB season meta per `${seriesId}:${seasonNumber}` →
+    // `{ episodes }` | null (looked up, nothing found) | Promise (in flight).
+    // Feeds the episode chrome title and the next-up card.
+    this.seasonMetaCache = {};
+    // QA D-7: openTitleById generation — a slow portal lookup for a deep link
+    // must not open a sheet the user has already closed / replaced.
+    this.openTitleRequestId = 0;
+    // QA D-3: #/category/<id> deep link that arrived before the categories,
+    // and the category whose grid is on screen (vodBrowseLayout === 'grid').
+    this.pendingCategoryRouteId = null;
+    this.currentGridCategoryId = null;
+    // QA D-6: the My List entry removed last, for the modal toast's Undo.
+    this.lastMyListRemoval = null;
     this.remoteFullscreenFallbackActive = false;
     this.remotePlaybackCommandActive = false;
     this.remotePlaybackPrompt = null;
@@ -550,7 +563,7 @@ class IPTVApp {
         onPlayEpisode: (series, season, episode, { resume } = {}) => this.playEpisodeFromDetail(series, season, episode, { resume }),
         onOpenTitle: (similar) => this.openTitle(similar),
         onClose: () => this.handleDetailModalClosed(),
-        showToast: (message, options) => showToast(message, options)
+        showToast: (message, options) => this.showDetailModalToast(message, options)
       }
     });
   }
@@ -587,6 +600,7 @@ class IPTVApp {
   setupRouter() {
     this.router = createRouter({
       onTab: (tab) => this.applyRouteTab(tab),
+      onCategory: (id) => this.applyRouteCategory(id),
       onTitle: (id) => {
         if (id) this.openTitleById(id);
         else this.closeDetailOverlay();
@@ -643,19 +657,99 @@ class IPTVApp {
   }
 
   /**
-   * Router → open a title by id (Back/Forward or a cold deep link). Resolves
-   * the record from what is on screen or cached; unknown ids open a sparse
-   * item and let the modal's /meta fill the title.
+   * QA D-3: URL-driven category change (Back/Forward/deep link). An id opens
+   * that category's grid; null means the URL left `#/category/<id>` for a tab
+   * — the router fires that tab's `onTab` first, so this only has work to do
+   * when a grid is still on screen (e.g. the tab callback was a no-op).
+   * @param {string|null} id
    */
-  openTitleById(id) {
+  applyRouteCategory(id) {
+    if (id) {
+      // Back out of a search / title that sat over this very grid: it is still on screen.
+      if (this.vodBrowseLayout === 'grid' && this.currentGridCategoryId === String(id)) return;
+      this.openCategoryById(id);
+      return;
+    }
+    if (this.vodBrowseLayout === 'grid') {
+      this.applyRouteTab(this.currentRouteTab());
+    }
+  }
+
+  /**
+   * QA D-3: open the grid for a category id from the URL. Categories arrive
+   * with the first Home load; a cold `#/category/<id>` deep link may run
+   * before that, so the id is parked and applied when `vodCategories` lands.
+   * An id the portal does not know falls back to Home.
+   * @param {string|number} id
+   */
+  openCategoryById(id) {
+    const key = String(id);
+    const categories = store.getState().vodCategories || [];
+    const category = categories.find((entry) => entry && String(entry.id) === key);
+    if (category) {
+      this.pendingCategoryRouteId = null;
+      void this.handleCategoryClick(category);
+      return;
+    }
+    if (categories.length) {
+      logger.ui.warn('Unknown category in URL; showing Home', { categoryId: key });
+      this.pendingCategoryRouteId = null;
+      this.applyRouteTab('home');
+      return;
+    }
+    // Not loaded yet: apply once, when the store learns the categories.
+    this.pendingCategoryRouteId = key;
+    const unsubscribe = store.subscribe(['vodCategories'], (state) => {
+      const list = (state && state.vodCategories) || store.getState().vodCategories || [];
+      if (!list.length) return;
+      unsubscribe();
+      if (this.pendingCategoryRouteId !== key) return;
+      this.openCategoryById(key);
+    });
+  }
+
+  /**
+   * Is `id` the title the URL currently points at? Guards async title
+   * lookups: the user may have closed the sheet or opened another title
+   * while the portal was answering. Without a router there is no URL to
+   * disagree with.
+   * @param {string} id
+   * @returns {boolean}
+   */
+  isRouteTitle(id) {
+    if (!this.router) return true;
+    const routeTitle = this.router.current().titleId;
+    return routeTitle != null && String(routeTitle) === String(id);
+  }
+
+  /**
+   * Router → open a title by id (Back/Forward or a cold deep link). Resolves
+   * the record from what is on screen or cached; otherwise asks the server
+   * for the portal record (QA D-7). Only when that fails too does the sheet
+   * open on a sparse `__unresolved` item with an empty name — the modal fills
+   * the title from /meta and keeps My List / watched disabled, so a
+   * placeholder can never be persisted.
+   * @param {string|number} id
+   */
+  async openTitleById(id) {
     if (id == null || String(id) === '') return;
     const key = String(id);
+    const token = (this.openTitleRequestId += 1);
     const item = this.resolveVodItem(key)
       || vodState.findCachedMovieById(key)
       || storageService.findCachedVodMovieById(key)
-      || (storageService.getMyList() || []).find((entry) => entry && String(entry.id) === key)
-      || { id: key, name: 'Loading…' };
-    this.openDetailOverlay({ ...item, type: 'vod' }, 'vod');
+      || (storageService.getMyList() || []).find((entry) => entry && String(entry.id) === key);
+    if (item) {
+      this.openDetailOverlay({ ...item, type: 'vod' }, 'vod');
+      return;
+    }
+
+    const remote = await apiService.fetchVodItem(key);
+    // Superseded (another title opened) or abandoned (sheet closed / URL moved on).
+    if (token !== this.openTitleRequestId) return;
+    if (!this.isRouteTitle(key)) return;
+    const resolved = remote || { id: key, name: '', __unresolved: true };
+    this.openDetailOverlay({ ...resolved, type: 'vod' }, 'vod');
   }
 
   async loadInitialData() {
@@ -925,7 +1019,8 @@ class IPTVApp {
         item.addEventListener('click', async () => {
           const id = item.dataset.id;
           const type = item.dataset.type || (item.closest('.search-group')?.dataset.type ?? 'vod');
-          pushRecentSearch(window.localStorage, query);
+          // QA D-5: record what the user actually searched for when opening a result.
+          pushRecentSearch(window.localStorage, this.searchOverlayQuery || query);
 
           if (type === 'vod') {
             const movie = results.find(r => String(r.id) === id);
@@ -1029,6 +1124,8 @@ class IPTVApp {
       const focused = tiles[this.searchFocusIndex];
       if (focused) {
         event.preventDefault();
+        // Netflix records the query when a result is opened (QA D-5).
+        pushRecentSearch(window.localStorage, this.searchOverlayQuery);
         focused.click();
         return true;
       }
@@ -1070,6 +1167,111 @@ class IPTVApp {
   setPlayerChromeTitle(label) {
     if (this.elements.videoPlayerTitle) {
       this.elements.videoPlayerTitle.textContent = label || '';
+    }
+  }
+
+  /**
+   * QA D-1: `seasonMetaCache` key for a series + season, or null when the
+   * season has no number (TMDB season meta is addressed by number).
+   * @param {object|null|undefined} series
+   * @param {object|null|undefined} season portal season (`season_number`)
+   * @returns {string|null}
+   */
+  seasonMetaKey(series, season) {
+    if (!series || series.id == null || series.id === '' || !season) return null;
+    const seasonNumber = Number(season.season_number);
+    if (!Number.isFinite(seasonNumber)) return null;
+    return `${series.id}:${seasonNumber}`;
+  }
+
+  /**
+   * QA D-1: TMDB episode name for `episode` from the cached season meta, or
+   * '' when the season was not fetched (yet), not found, or lacks the episode.
+   * @param {object|null|undefined} series
+   * @param {object|null|undefined} season
+   * @param {object|null|undefined} episode portal episode (`number`, else `episode_id`)
+   * @returns {string}
+   */
+  tmdbEpisodeName(series, season, episode) {
+    if (!episode) return '';
+    const key = this.seasonMetaKey(series, season);
+    if (!key) return '';
+    const entry = this.seasonMetaCache[key];
+    if (!entry || typeof entry.then === 'function' || !Array.isArray(entry.episodes)) return '';
+    const raw = episode.number != null && episode.number !== '' ? episode.number : episode.episode_id;
+    const number = Number(raw);
+    if (!Number.isFinite(number)) return '';
+    const match = entry.episodes.find((row) => row && Number(row.number) === number);
+    return match && match.name ? String(match.name) : '';
+  }
+
+  /**
+   * QA D-1: fetch (once) the TMDB season meta for a series + season into
+   * `seasonMetaCache`. Resolves when the cache holds the answer (`{ episodes }`
+   * or null); concurrent callers share the in-flight promise. Never throws.
+   * @param {object|null|undefined} series
+   * @param {object|null|undefined} season
+   * @returns {Promise<void>}
+   */
+  async ensureSeasonMeta(series, season) {
+    const key = this.seasonMetaKey(series, season);
+    if (!key) return;
+    const existing = this.seasonMetaCache[key];
+    if (existing !== undefined) {
+      if (existing && typeof existing.then === 'function') await existing;
+      return;
+    }
+    const seasonNumber = Number(season.season_number);
+    const pending = apiService.fetchSeasonMeta(series.id, seasonNumber, {
+      title: series.name,
+      year: series.year
+    })
+      .then((data) => {
+        const episodes = data && data.found !== false && Array.isArray(data.episodes) ? data.episodes : null;
+        this.seasonMetaCache[key] = episodes ? { episodes } : null;
+      })
+      .catch((error) => {
+        logger.ui.debug('Season meta lookup failed', { key, error: error.message });
+        this.seasonMetaCache[key] = null;
+      });
+    this.seasonMetaCache[key] = pending;
+    await pending;
+  }
+
+  /**
+   * QA D-1: chrome title for an episode — `Reacher · S1:E4 In a Tree` — with
+   * the TMDB episode name when the season meta is cached.
+   */
+  episodePlayerTitle(series, season, episode) {
+    return formatPlayerTitle({
+      series,
+      season,
+      episode,
+      episodeName: this.tmdbEpisodeName(series, season, episode)
+    });
+  }
+
+  /** Is `episode` the one the overlay player is currently on? */
+  isEpisodePlaying(episode) {
+    const current = this.currentPlaybackItem;
+    if (!current || current.type !== 'episode' || !episode || episode.id == null) return false;
+    return String(current.id) === String(episode.id);
+  }
+
+  /**
+   * QA D-1: once the season meta lands, replace the portal `Episode 4` in the
+   * chrome title with the TMDB name — only if that episode is still playing.
+   * Also warms the next season's meta when the next-up target crosses seasons,
+   * so the countdown card can show its TMDB name too.
+   */
+  async refreshEpisodeChromeTitle(series, season, episode) {
+    await this.ensureSeasonMeta(series, season);
+    if (this.isEpisodePlaying(episode)) {
+      this.setPlayerChromeTitle(this.episodePlayerTitle(series, season, episode));
+    }
+    const target = this.resolveNextEpisodeTarget();
+    if (target && target.season && this.seasonMetaKey(series, target.season) !== this.seasonMetaKey(series, season)) {
+      void this.ensureSeasonMeta(target.series || series, target.season);
     }
   }
 
@@ -1203,13 +1405,20 @@ class IPTVApp {
     void this.playNextEpisode();
   }
 
-  /** Display name for the countdown card: `S2 E5 Title`, or the season for a not-yet-loaded next season. */
+  /**
+   * Display name for the countdown card: `S1:E5 No Apologies` (TMDB name from
+   * the season-meta cache when available, else the portal name / `Episode N`),
+   * or the season for a not-yet-loaded next season.
+   */
   nextEpisodeDisplayName(target) {
     if (!target) return '';
     if (target.episode) {
-      const label = formatPlayerTitle({ series: null, season: target.season, episode: target.episode });
-      if (label) return label;
-      return target.episode.name || target.episode.ename || `Episode ${target.episode.number || ''}`.trim();
+      return formatPlayerTitle({
+        series: null,
+        season: target.season,
+        episode: target.episode,
+        episodeName: this.tmdbEpisodeName(target.series, target.season, target.episode)
+      });
     }
     return target.season && target.season.name ? `${target.season.name} · Episode 1` : 'Next season';
   }
@@ -2423,8 +2632,11 @@ class IPTVApp {
     });
 
     // See all → back: the browse tab resumes at its remembered offset (F2).
+    // QA D-3: the URL unwinds like browser Back when the router pushed the
+    // grid over that tab; a cold `#/category/<id>` deep link replaces instead.
     qs('#grid-back-btn')?.addEventListener('click', () => {
       this.handleCategoryTab(this.currentBrowseFilter || 'all');
+      this.router?.exitCategory(this.currentRouteTab());
     });
 
     // Add load more button handler
@@ -2883,11 +3095,15 @@ class IPTVApp {
 
       this.currentPlaybackCatalogItem = series;
       this.rememberEpisodePlayback(series, season, episode);
-      storageService.rememberPlaybackCatalog({
-        ...series,
-        type: 'vod',
-        kind: 'series'
-      });
+      // QA D-7: Continue Watching reads this record — never store a placeholder.
+      const catalogSeries = this.resolvedItemForStorage(series);
+      if (catalogSeries) {
+        storageService.rememberPlaybackCatalog({
+          ...catalogSeries,
+          type: 'vod',
+          kind: 'series'
+        });
+      }
       // Taste/history waits for two progressed episodes — not this click.
 
       logger.ui.info('Playing episode', {
@@ -2904,7 +3120,9 @@ class IPTVApp {
         title: episode.name || episode.ename || `Episode ${episode.number || ''}`,
         subtitle: `${series.name || 'Series'} - ${season.name || 'Season'}`
       };
-      this.setPlayerChromeTitle(formatPlayerTitle({ series, season, episode }));
+      this.setPlayerChromeTitle(this.episodePlayerTitle(series, season, episode));
+      // TMDB episode name (fire-and-forget; re-sets the title when it lands).
+      void this.refreshEpisodeChromeTitle(series, season, episode);
       this.updateNextEpisodeControl();
       this.reportPlaybackStatus('loading');
       this.openVideoOverlay();
@@ -2971,7 +3189,9 @@ class IPTVApp {
 
     this.currentPlaybackCatalogItem = movie;
     this.clearEpisodePlayback();
-    storageService.rememberPlaybackCatalog(movie);
+    // QA D-7: Continue Watching reads this record — never store a placeholder.
+    const catalogItem = this.resolvedItemForStorage(movie);
+    if (catalogItem) storageService.rememberPlaybackCatalog(catalogItem);
     // Taste/history waits for 30% of duration — not this click.
 
     logger.ui.info('Playing VOD content', {
@@ -4371,9 +4591,16 @@ class IPTVApp {
       });
       watched = false;
     } else {
-      storageService.setWatchedOverride(item.id, 'watched');
-      this.recordWatchHistory(item, type, {
-        kind: this.isSeriesCategory(item) ? 'series' : 'movie',
+      // QA D-7: the history row carries the name — never a placeholder's.
+      const stored = this.resolvedItemForStorage(item);
+      if (!stored) {
+        logger.ui.warn('Watched toggle skipped: title not resolved yet', { id: item.id });
+        if (toast) showToast('Title details are still loading — try again in a moment', { type: 'error' });
+        return false;
+      }
+      storageService.setWatchedOverride(stored.id, 'watched');
+      this.recordWatchHistory(stored, type, {
+        kind: this.isSeriesCategory(stored) ? 'series' : 'movie',
         source: 'manual'
       });
       watched = true;
@@ -4432,7 +4659,9 @@ class IPTVApp {
     if (position <= 0) return;
     storageService.setPlaybackPosition(item.id, item.type, position, duration);
     if (this.currentPlaybackCatalogItem) {
-      storageService.rememberPlaybackCatalog(this.currentPlaybackCatalogItem);
+      // QA D-7: only a resolved record (with a real name) is remembered.
+      const catalogItem = this.resolvedItemForStorage(this.currentPlaybackCatalogItem);
+      if (catalogItem) storageService.rememberPlaybackCatalog(catalogItem);
     }
     if (item.type === 'episode' && this.currentPlaybackSeries) {
       const season = this.currentPlaybackSeason;
@@ -4519,37 +4748,100 @@ class IPTVApp {
     return storageService.isInMyList(item.id, type);
   }
 
+  /**
+   * Add / remove a title from My List. Adds go through
+   * `resolvedItemForStorage` (QA D-7: never persist a placeholder); removals
+   * offer an Undo toast that puts the exact stored entry back (QA D-6).
+   * @returns {boolean} true when the title is in the list afterwards
+   */
   toggleMyList(item, type, options) {
     if (!item) return false;
     const toast = !options || options.toast !== false;
     let added = false;
     if (this.isInMyList(item, type)) {
+      const previous = (storageService.getMyList() || []).find(
+        (entry) => entry && entry.id === item.id && entry.type === type
+      );
       storageService.removeFromMyList(item.id, type);
       added = false;
-    } else {
-      storageService.addToMyList({
-        id: item.id,
-        type,
-        name: item.name,
-        screenshot_uri: item.screenshot_uri,
-        logo: item.logo,
-        description: item.description,
-        overview: item.overview,
-        year: item.year,
-        category_name: item.category_name,
-        tv_genre_id: item.tv_genre_id,
-        director: item.director,
-        actors: item.actors
-      });
-      added = true;
+      // The modal shows its own toast (toast: false) — showDetailModalToast
+      // decorates it with this Undo; the tile path shows the toast right here.
+      this.lastMyListRemoval = toast ? null : (previous || null);
+      this.refreshMyListAfterToggle();
+      if (toast) {
+        showToast('Removed from My List', {
+          type: 'success',
+          action: this.myListUndoAction(previous)
+        });
+        if (this.detailModal && this.detailModal.isOpen()) this.detailModal.refreshListState();
+      }
+      return added;
     }
+
+    const stored = this.resolvedItemForStorage(item);
+    if (!stored) {
+      logger.ui.warn('My List add skipped: title not resolved yet', { id: item.id });
+      if (toast) showToast('Title details are still loading — try again in a moment', { type: 'error' });
+      return false;
+    }
+    storageService.addToMyList({
+      id: stored.id,
+      type,
+      name: stored.name,
+      screenshot_uri: stored.screenshot_uri,
+      logo: stored.logo,
+      description: stored.description,
+      overview: stored.overview,
+      year: stored.year,
+      category_name: stored.category_name,
+      tv_genre_id: stored.tv_genre_id,
+      director: stored.director,
+      actors: stored.actors
+    });
+    added = true;
     this.refreshMyListAfterToggle();
     if (toast) {
-      showToast(added ? 'Added to My List' : 'Removed from My List', { type: 'success' });
+      showToast('Added to My List', { type: 'success' });
       // Toggled from a tile while the sheet is open → keep its + / ✓ in sync.
       if (this.detailModal && this.detailModal.isOpen()) this.detailModal.refreshListState();
     }
     return added;
+  }
+
+  /**
+   * QA D-6: toast action that puts a just-removed My List entry back exactly
+   * as it was stored (same fields, re-stamped timestamp) and repaints the
+   * My List row / tab and the sheet's + button.
+   * @param {object|null|undefined} previous the stored entry before removal
+   * @returns {{ label: string, onClick: () => void }|null}
+   */
+  myListUndoAction(previous) {
+    if (!previous || previous.id == null) return null;
+    return {
+      label: 'Undo',
+      onClick: () => {
+        storageService.addToMyList(previous);
+        this.lastMyListRemoval = null;
+        this.refreshMyListAfterToggle();
+        if (this.detailModal && this.detailModal.isOpen()) this.detailModal.refreshListState();
+      }
+    };
+  }
+
+  /**
+   * Toasts requested by the detail modal. The modal owns the wording; the
+   * app adds the Undo action to "Removed from My List" (QA D-6) using the
+   * entry `toggleMyList` just removed.
+   * @param {string} message
+   * @param {object} [options] showToast options from the modal
+   */
+  showDetailModalToast(message, options) {
+    if (message === 'Removed from My List' && this.lastMyListRemoval) {
+      const action = this.myListUndoAction(this.lastMyListRemoval);
+      this.lastMyListRemoval = null;
+      return showToast(message, { ...(options || {}), action });
+    }
+    return showToast(message, options);
   }
 
   refreshMyListAfterToggle() {
@@ -4581,8 +4873,14 @@ class IPTVApp {
           <div class="content-section">
             <div class="empty-state my-list-empty">
               <p>Your list is empty. Add titles with + to find them here.</p>
+              <button type="button" class="my-list-empty-cta" aria-label="Browse Home">Browse Home</button>
             </div>
           </div>`;
+        // QA D-6: CTA → Home tab (URL first, then the view — same as the nav tabs).
+        this.elements.contentRows.querySelector('.my-list-empty-cta')?.addEventListener('click', () => {
+          this.router?.setTab('home');
+          this.handleCategoryTab('all');
+        });
       }
       return;
     }
@@ -4623,6 +4921,37 @@ class IPTVApp {
     const cached = vodState.findCachedMovieById(item.id)
       || storageService.findCachedVodMovieById(item.id);
     return cached ? hydrateTitleItem(item, cached) : item;
+  }
+
+  /**
+   * QA D-7: the record to persist for `item` in My List / watched history /
+   * the playback catalog. A complete item is returned as is. A placeholder
+   * (empty or "Loading…" name, or the `__unresolved` deep-link flag) is
+   * resolved through the same chain `openTitleById` uses — on-screen record,
+   * in-memory / localStorage VOD caches, My List — with the cached fields
+   * filling the gaps. Returns null when nothing usable exists: callers must
+   * then skip the write, so a placeholder never reaches localStorage.
+   * @param {object|null|undefined} item
+   * @returns {object|null}
+   */
+  resolvedItemForStorage(item) {
+    if (!item || item.id == null || item.id === '') return null;
+    const name = String(item.name == null ? '' : item.name).trim();
+    const placeholder = !name || name === 'Loading…' || item.__unresolved === true;
+    if (!placeholder) return item;
+
+    const key = String(item.id);
+    const cached = this.resolveVodItem(key)
+      || vodState.findCachedMovieById(key)
+      || storageService.findCachedVodMovieById(key)
+      || (storageService.getMyList() || []).find((entry) => entry && String(entry.id) === key)
+      || null;
+    const cachedName = cached ? String(cached.name == null ? '' : cached.name).trim() : '';
+    if (!cachedName || cachedName === 'Loading…') return null;
+
+    // Cached fields fill the gaps, but the item's empty name must not win.
+    const { name: _emptyName, __unresolved: _flag, ...rest } = item;
+    return hydrateTitleItem(rest, cached);
   }
 
   /**
@@ -5372,6 +5701,10 @@ class IPTVApp {
     // the tab button returns to the same spot (F2).
     this.rememberTabScroll();
     this.pendingScrollRestore = null;
+    // URL: `#/category/<id>` so Back / refresh keep the grid (QA D-3). A
+    // router-driven open (Back/Forward/deep link) is suppressed → no echo.
+    this.router?.setCategory(category.id);
+    this.currentGridCategoryId = String(category.id);
     if (this.currentTab !== 'vod') {
       this.currentTab = 'vod';
       this.elements.tabButtons.forEach((btn) => {
