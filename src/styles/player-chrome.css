@@ -34,6 +34,16 @@
     transition: opacity 0.3s ease;
 }
 
+/* video.css re-enables hit-testing on .subtitle-btn / .video-next-episode
+   (pointer-events: auto) under the pointer-events:none containers above, so
+   invisible controls would still take clicks/taps while idle. Disable every
+   descendant too; specificity (0,3,0) beats those (0,1,0) rules. */
+.video-overlay.chrome-idle .video-overlay-controls *,
+.video-overlay.chrome-idle .video-transport *,
+.video-overlay.chrome-idle .video-overlay-close * {
+    pointer-events: none;
+}
+
 /* ---------------------------------------------------------------- */
 /* 2/3. Centred flash glyph (play / pause / ±10 s / mute)            */
 /* ---------------------------------------------------------------- */
@@ -183,20 +193,28 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 4px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
-    opacity: 0;
-    transform: translateY(6px);
-    pointer-events: none;
-    transition: opacity 0.15s ease, transform 0.15s ease;
 }
 
 .video-speed-menu[hidden] {
     display: none;
 }
 
+/* hidden=false and .is-open land in the same frame (display:none → block),
+   so a transition would never run; an animation does fire on that change. */
 .video-speed-menu.is-open {
-    opacity: 1;
-    transform: translateY(0);
-    pointer-events: auto;
+    animation: player-speed-menu-in 0.15s ease-out;
+}
+
+@keyframes player-speed-menu-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 .video-speed-item {
@@ -217,7 +235,13 @@
     transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.video-speed-item:hover,
+/* :hover and :focus-visible are separate rules: Chrome 56 (TVIP) does not
+   know :focus-visible and would drop a combined selector list entirely. */
+.video-speed-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+
 .video-speed-item:focus-visible {
     background: rgba(255, 255, 255, 0.08);
     color: #fff;
@@ -394,7 +418,11 @@
     background: #fff;
 }
 
-.player-next-up-play:hover,
+.player-next-up-play:hover {
+    background: rgba(255, 255, 255, 0.85);
+    transform: scale(1.03);
+}
+
 .player-next-up-play:focus-visible {
     background: rgba(255, 255, 255, 0.85);
     outline: none;
@@ -407,7 +435,11 @@
     background: rgba(109, 109, 110, 0.7);
 }
 
-.player-next-up-cancel:hover,
+.player-next-up-cancel:hover {
+    background: rgba(109, 109, 110, 0.5);
+    transform: scale(1.03);
+}
+
 .player-next-up-cancel:focus-visible {
     background: rgba(109, 109, 110, 0.5);
     outline: none;
@@ -445,6 +477,7 @@
 @media (prefers-reduced-motion: reduce) {
     .player-flash.is-animating,
     .player-next-up,
+    .video-speed-menu.is-open,
     .player-live-dot {
         animation-duration: 0.01ms;
         animation-iteration-count: 1;

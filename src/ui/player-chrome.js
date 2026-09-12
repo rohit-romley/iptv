@@ -14,6 +14,8 @@ const PLAYBACK_RATE_KEY = 'iptv_playback_rate';
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const ACTIVITY_EVENTS = ['mousemove', 'keydown', 'touchstart', 'click'];
 const DOUBLE_CLICK_MS = 250;
+/** How long after a touch that woke idle chrome the follow-up click is swallowed. */
+const TOUCH_WAKE_CLICK_MS = 700;
 const FLASH_MS = 600;
 const SPINNER_DELAY_MS = 300;
 const NEXT_UP_TICK_MS = 1000;
@@ -46,7 +48,9 @@ function formatRateLabel(rate) {
 }
 
 function isEscapeKey(event) {
-  return Boolean(event) && (event.key === 'Escape' || event.key === 'Esc' || event.code === 'Escape');
+  if (!event) return false;
+  // keyCode fallback for legacy remotes (mirrors main.js handleAppKeydown).
+  return event.key === 'Escape' || event.key === 'Esc' || event.code === 'Escape' || event.keyCode === 27;
 }
 
 export function createPlayerChrome({
@@ -78,6 +82,9 @@ export function createPlayerChrome({
   let clickTimer = null;
   let flashTimer = null;
   let spinnerTimer = null;
+  let touchWakeTimer = null;
+  /** True right after a touch woke idle chrome: the resulting click only reveals controls. */
+  let suppressClickAfterTouchWake = false;
   /** null → trust video.paused; boolean → explicit setPaused() override. */
   let pausedOverride = null;
   let hoveringControls = false;
@@ -141,11 +148,31 @@ export function createPlayerChrome({
   }
 
   function wake() {
+    if (destroyed) return;
     overlay.classList.remove('chrome-idle');
     scheduleIdle();
   }
 
+  /**
+   * Touch has no hover: the first tap on an idle player must only reveal the
+   * chrome (Netflix mobile behaviour). While idle the CSS makes every control
+   * non-interactive, so the tap lands on the video; remember to swallow the
+   * click that follows it instead of toggling playback.
+   */
+  function handleTouchStart() {
+    if (overlay.classList.contains('chrome-idle')) {
+      suppressClickAfterTouchWake = true;
+      touchWakeTimer = clearTimer(touchWakeTimer);
+      touchWakeTimer = windowRef.setTimeout(() => {
+        touchWakeTimer = null;
+        suppressClickAfterTouchWake = false;
+      }, TOUCH_WAKE_CLICK_MS);
+    }
+    wake();
+  }
+
   function setPaused(isPaused) {
+    if (destroyed) return;
     pausedOverride = Boolean(isPaused);
     if (pausedOverride) {
       idleTimer = clearTimer(idleTimer);
@@ -156,7 +183,8 @@ export function createPlayerChrome({
   }
 
   for (const type of ACTIVITY_EVENTS) {
-    on(overlay, type, wake, type === 'touchstart' ? { passive: true } : undefined);
+    if (type === 'touchstart') on(overlay, type, handleTouchStart, { passive: true });
+    else on(overlay, type, wake);
   }
 
   const hoverTargets = [transport, overlay.querySelector ? overlay.querySelector('.video-overlay-controls') : null];
@@ -189,6 +217,7 @@ export function createPlayerChrome({
   // -------------------------------------------------------------------------
 
   function flash(kind) {
+    if (destroyed) return;
     const glyph = FLASH_GLYPHS[kind];
     if (!glyph) return;
     if (!flashEl) {
@@ -211,6 +240,12 @@ export function createPlayerChrome({
 
   on(video, 'click', (event) => {
     if (event.target !== video) return;
+    if (suppressClickAfterTouchWake) {
+      // The tap already did its job (revealed the chrome); do not toggle.
+      suppressClickAfterTouchWake = false;
+      touchWakeTimer = clearTimer(touchWakeTimer);
+      return;
+    }
     if (clickTimer !== null) {
       // Second click inside the window: it is a double click → fullscreen.
       clickTimer = clearTimer(clickTimer);
@@ -258,6 +293,7 @@ export function createPlayerChrome({
   }
 
   function setBuffering(isBuffering) {
+    if (destroyed) return;
     waitingForData = Boolean(isBuffering);
     if (waitingForData) showSpinner(); else hideSpinner();
   }
@@ -439,6 +475,7 @@ export function createPlayerChrome({
   }
 
   function setLive(isLive) {
+    if (destroyed) return;
     const live = Boolean(isLive);
     overlay.classList.toggle('is-live', live);
     if (live) {
@@ -479,16 +516,21 @@ export function createPlayerChrome({
   }
 
   function showNextUpCountdown({ title = '', seconds = NEXT_UP_DEFAULT_SECONDS } = {}) {
+    if (destroyed) return { cancel: noop };
     hideNextUpCountdown();
-    const total = Math.max(1, Math.round(Number(seconds) || NEXT_UP_DEFAULT_SECONDS));
+    const requested = Number(seconds);
+    // Non-finite → default; finite values (including 0) are honoured, min 1 s.
+    const total = Math.max(1, Math.round(Number.isFinite(requested) ? requested : NEXT_UP_DEFAULT_SECONDS));
     let remaining = total;
 
     const card = createEl('div', 'player-next-up');
     card.setAttribute('role', 'region');
     card.setAttribute('aria-label', 'Next episode');
-    card.setAttribute('aria-live', 'polite');
     card.appendChild(createEl('div', 'player-next-up-kicker', 'Next episode'));
-    card.appendChild(createEl('div', 'player-next-up-title', String(title || '')));
+    // Announce the upcoming title once; the per-second countdown text stays silent.
+    const titleEl = createEl('div', 'player-next-up-title', String(title || ''));
+    titleEl.setAttribute('aria-live', 'polite');
+    card.appendChild(titleEl);
 
     const countdown = createEl('div', 'player-next-up-countdown');
     const ring = createRing();
@@ -540,7 +582,9 @@ export function createPlayerChrome({
     cancel.addEventListener('click', () => finish(false));
 
     render();
-    overlay.appendChild(card);
+    // Anchor to the (letterboxed) player box, not the viewport-sized overlay,
+    // so the card sits over the video in non-fullscreen layouts too.
+    (video.parentNode || overlay).appendChild(card);
     nextUp = state;
     state.timer = windowRef.setTimeout(tick, NEXT_UP_TICK_MS);
     wake();
@@ -561,6 +605,8 @@ export function createPlayerChrome({
     clickTimer = clearTimer(clickTimer);
     flashTimer = clearTimer(flashTimer);
     spinnerTimer = clearTimer(spinnerTimer);
+    touchWakeTimer = clearTimer(touchWakeTimer);
+    suppressClickAfterTouchWake = false;
     for (const { target, type, handler, options } of bindings) {
       target.removeEventListener(type, handler, options);
     }
@@ -572,6 +618,7 @@ export function createPlayerChrome({
     removeEl(speedMenu);
     removeEl(speedButton);
     overlay.classList.remove('chrome-idle');
+    overlay.classList.remove('is-live');
   }
 
   scheduleIdle();

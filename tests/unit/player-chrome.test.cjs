@@ -237,7 +237,7 @@ async function setup({ storage = fakeStorage(), idleMs = 3000 } = {}) {
   });
 
   return {
-    chrome, timers, overlay, video, transport, seekInput, controlsRow, timeGroup,
+    chrome, timers, overlay, player, topControls, video, transport, seekInput, controlsRow, timeGroup,
     fullscreenButton, documentRef, storage, calls
   };
 }
@@ -315,6 +315,47 @@ test('idle: pointer resting over the transport never idles; wake() restarts the 
   assert.equal(overlay.classList.contains('chrome-idle'), true);
 });
 
+test('idle: pointer resting over the top controls bar never idles either', async () => {
+  const { overlay, topControls, timers } = await setup();
+  topControls.dispatch('mouseenter');
+  timers.advance(10000);
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'hovering the CC bar keeps the chrome');
+  topControls.dispatch('mouseleave');
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+});
+
+test('idle: a touch tap on idle chrome only wakes it; the click it produces does not toggle playback', async () => {
+  const { overlay, video, timers, calls } = await setup();
+  timers.advance(3000);
+  assert.equal(overlay.classList.contains('chrome-idle'), true);
+
+  // Tap → touchstart wakes, then the browser fires the synthesized click on the video.
+  overlay.dispatch('touchstart');
+  assert.equal(overlay.classList.contains('chrome-idle'), false, 'tap reveals the chrome');
+  video.dispatch('click');
+  timers.advance(500);
+  assert.equal(calls.togglePlay, 0, 'the wake tap must not act');
+  assert.equal(calls.toggleFullscreen, 0);
+
+  // Chrome is awake now: the next tap behaves like a normal click.
+  overlay.dispatch('touchstart');
+  video.dispatch('click');
+  timers.advance(250);
+  assert.equal(calls.togglePlay, 1, 'tap on visible chrome toggles as usual');
+});
+
+test('idle: the touch-wake click suppression expires so a later click still toggles', async () => {
+  const { overlay, video, timers, calls } = await setup();
+  timers.advance(3000);
+  overlay.dispatch('touchstart');
+  // No click followed (e.g. the touch became a scroll); the guard must not linger.
+  timers.advance(700);
+  video.dispatch('click');
+  timers.advance(250);
+  assert.equal(calls.togglePlay, 1);
+});
+
 // ---------------------------------------------------------------------------
 // 2/3. Click toggle + flash
 // ---------------------------------------------------------------------------
@@ -390,6 +431,17 @@ test('spinner: shows 300 ms after waiting if still not playing; hides on playing
   chrome.setBuffering(true);
   assert.equal(spinner.classList.contains('is-visible'), true);
   chrome.setBuffering(false);
+  assert.equal(spinner.classList.contains('is-visible'), false);
+});
+
+test('spinner: stalled also arms the ring and canplay clears it', async () => {
+  const { overlay, video, timers } = await setup();
+  video.dispatch('stalled');
+  timers.advance(300);
+  const spinner = overlay.querySelector('.player-spinner');
+  assert.ok(spinner);
+  assert.equal(spinner.classList.contains('is-visible'), true);
+  video.dispatch('canplay');
   assert.equal(spinner.classList.contains('is-visible'), false);
 });
 
@@ -511,6 +563,31 @@ test('speed: invalid stored rates are ignored', async () => {
   assert.equal(video.playbackRate, 1);
 });
 
+test('speed: stored rate is not applied to a live stream; ratechange keeps the label honest', async () => {
+  const { chrome, controlsRow, video } = await setup({ storage: fakeStorage({ iptv_playback_rate: '2' }) });
+  const button = controlsRow.querySelector('#video-speed');
+  chrome.setLive(true);
+  video.dispatch('loadedmetadata');
+  assert.equal(video.playbackRate, 1, 'live playback stays at 1×');
+
+  chrome.setLive(false);
+  video.playbackRate = 1.25;
+  video.dispatch('ratechange');
+  assert.equal(button.textContent, '1.25×');
+  assert.equal(controlsRow.querySelector('.video-speed-menu').querySelectorAll('button')[3].getAttribute('aria-checked'), 'true');
+});
+
+test('speed: legacy keyCode 27 (remotes without event.key) also closes the menu', async () => {
+  const { controlsRow, documentRef } = await setup();
+  const button = controlsRow.querySelector('#video-speed');
+  const menu = controlsRow.querySelector('.video-speed-menu');
+  button.dispatch('click');
+  assert.equal(menu.classList.contains('is-open'), true);
+  const esc = documentRef.dispatch('keydown', { keyCode: 27 });
+  assert.equal(esc.propagationStopped, true);
+  assert.equal(menu.classList.contains('is-open'), false);
+});
+
 // ---------------------------------------------------------------------------
 // 7. Live
 // ---------------------------------------------------------------------------
@@ -596,6 +673,28 @@ test('next-up: cancel(), the Cancel button and hideNextUpCountdown stop it; Play
   assert.equal(overlay.querySelector('.player-next-up-text').textContent, 'Playing in 10…', 'default is 10 s');
 });
 
+test('next-up: seconds 0 is honoured (min 1 s) rather than falling back to 10; non-finite falls back', async () => {
+  const { chrome, overlay, timers, calls } = await setup();
+  chrome.showNextUpCountdown({ title: 'Zero', seconds: 0 });
+  assert.equal(overlay.querySelector('.player-next-up-text').textContent, 'Playing in 1…');
+  timers.advance(1000);
+  assert.equal(calls.nextEpisode, 1);
+
+  chrome.showNextUpCountdown({ title: 'NaN', seconds: Number.NaN });
+  assert.equal(overlay.querySelector('.player-next-up-text').textContent, 'Playing in 10…');
+  chrome.hideNextUpCountdown();
+});
+
+test('next-up: card is anchored to the player box and only the title is a live region', async () => {
+  const { chrome, overlay, player } = await setup();
+  chrome.showNextUpCountdown({ title: 'Anchored', seconds: 5 });
+  const card = overlay.querySelector('.player-next-up');
+  assert.equal(card.parentNode, player, 'card lives inside .video-overlay-player so it tracks the video, not the viewport');
+  assert.equal(card.getAttribute('aria-live'), null, 'the ticking countdown must not be announced every second');
+  assert.equal(card.querySelector('.player-next-up-title').getAttribute('aria-live'), 'polite');
+  chrome.hideNextUpCountdown();
+});
+
 // ---------------------------------------------------------------------------
 // 9. destroy()
 // ---------------------------------------------------------------------------
@@ -630,6 +729,34 @@ test('destroy: removes every listener, timer and created element', async () => {
   assert.equal(overlay.classList.contains('chrome-idle'), false);
 });
 
+test('destroy: removes is-live and the public API becomes a no-op on a dead instance', async () => {
+  const { chrome, overlay, video, timers, timeGroup, calls } = await setup();
+  chrome.setLive(true);
+  chrome.destroy();
+  assert.equal(overlay.classList.contains('is-live'), false, 'is-live is cleared like chrome-idle');
+
+  chrome.flash('play');
+  chrome.setBuffering(true);
+  chrome.setLive(true);
+  chrome.setPaused(false);
+  chrome.wake();
+  const handle = chrome.showNextUpCountdown({ title: 'Ghost', seconds: 2 });
+  assert.equal(typeof handle.cancel, 'function');
+  handle.cancel();
+
+  assert.equal(overlay.querySelector('.player-flash'), null);
+  assert.equal(overlay.querySelector('.player-spinner'), null);
+  assert.equal(overlay.querySelector('.player-next-up'), null);
+  assert.equal(timeGroup.querySelector('.player-live-pill'), null);
+  assert.equal(overlay.classList.contains('is-live'), false);
+  assert.equal(timers.pendingCount(), 0, 'no timers are created after destroy');
+  timers.advance(10000);
+  assert.equal(calls.nextEpisode, 0);
+  assert.equal(overlay.classList.contains('chrome-idle'), false);
+  video.dispatch('play');
+  assert.equal(video.listenerCount(), 0);
+});
+
 // ---------------------------------------------------------------------------
 // CSS contract
 // ---------------------------------------------------------------------------
@@ -653,4 +780,43 @@ test('css: player-chrome.css hides chrome + cursor when idle and hides seek/skip
   assert.match(css, /\.video-speed-menu/);
   assert.match(css, /\.player-next-up/);
   assert.doesNotMatch(css, /:has\(/, 'Chrome 56 safe: no :has()');
+});
+
+/** Split a stylesheet into { selector, body } rule pairs (no nesting beyond @media). */
+function cssRules(css) {
+  const rules = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  let match;
+  while ((match = re.exec(stripped)) !== null) {
+    rules.push({ selector: match[1].trim(), body: match[2] });
+  }
+  return rules;
+}
+
+test('css: idle state makes every descendant of the hidden containers non-interactive', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  // video.css sets pointer-events:auto on .subtitle-btn / .video-next-episode; the
+  // descendant selectors must win so invisible controls cannot be clicked or tapped.
+  const rule = cssRules(css).find((r) => r.selector.includes('.video-overlay.chrome-idle .video-transport *'));
+  assert.ok(rule, 'descendant pointer-events rule exists for .video-transport *');
+  assert.match(rule.selector, /\.video-overlay\.chrome-idle \.video-overlay-controls \*/);
+  assert.match(rule.body, /pointer-events:\s*none/);
+});
+
+test('css: no selector list mixes :hover with :focus-visible (Chrome 56 drops the whole rule)', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const offenders = cssRules(css)
+    .filter((r) => r.selector.includes(':focus-visible') && r.selector.includes(':hover'))
+    .map((r) => r.selector);
+  assert.deepEqual(offenders, []);
+});
+
+test('css: speed menu reveal uses an animation (a transition cannot run across display:none)', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const menuRules = cssRules(css).filter((r) => /^\.video-speed-menu(\.is-open)?$/.test(r.selector));
+  assert.ok(menuRules.length >= 2);
+  assert.ok(menuRules.every((r) => !/transition:/.test(r.body)), 'no dead transition on the popover');
+  assert.match(css, /\.video-speed-menu\.is-open\s*\{[^}]*animation:\s*player-speed-menu-in/);
+  assert.match(css, /@keyframes player-speed-menu-in/);
 });
