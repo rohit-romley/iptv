@@ -381,7 +381,9 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.95);
-    z-index: 1500;
+    /* Below the detail modal (1400): a search result opens its sheet over the
+       results, and Back returns to them (Netflix). */
+    z-index: 1300;
     display: none;
     flex-direction: column;
     opacity: 0;
@@ -527,10 +529,133 @@
     white-space: nowrap;
 }
 
+/* Grouped results (Series / Movies / Live TV), recent searches, keyboard focus. */
+.search-group {
+    margin-bottom: 2.5rem;
+}
+
+.search-group-title {
+    margin: 0 0 1rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+}
+
+.search-group-title .search-group-count {
+    margin-left: 0.35rem;
+    font-weight: 400;
+    color: var(--text-dim);
+}
+
+.search-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 1.25rem;
+}
+
+/* Live channels are landscape 16:9 tiles (channelTileHtml), fixed 220px wide. */
+.search-group[data-type="live"] .search-grid {
+    grid-template-columns: repeat(auto-fill, 220px);
+    gap: 1rem;
+}
+
+.search-grid .content-card.is-channel {
+    cursor: pointer;
+}
+
+.search-result-item.is-focused,
+.search-grid .content-card.is-focused .channel-tile {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+}
+
+.search-result-item.is-focused {
+    transform: translateY(-4px);
+}
+
+.search-recent {
+    max-width: 960px;
+}
+
+.search-recent-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.search-recent-clear {
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+}
+
+.search-recent-clear:hover,
+.search-recent-clear:focus-visible {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.08);
+    outline: none;
+}
+
+.search-recent-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.search-recent-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 0.9rem;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 999px;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.search-recent-chip:hover,
+.search-recent-chip:focus-visible {
+    background: rgba(255, 255, 255, 0.2);
+    transform: scale(1.04);
+    outline: none;
+}
+
+.search-empty,
+.search-status {
+    text-align: center;
+    color: var(--text-dim);
+    margin-top: 2rem;
+    font-size: 1rem;
+}
+
+.search-status.is-error {
+    color: var(--accent);
+}
+
 @media (max-width: 768px) {
-    .search-results-grid {
+    .search-results-grid,
+    .search-grid {
         grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
         gap: 1rem;
+    }
+
+    .search-group[data-type="live"] .search-grid {
+        grid-template-columns: repeat(auto-fill, 150px);
     }
     
     .search-result-info {

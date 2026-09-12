@@ -7,19 +7,22 @@
     left: 0;
     right: 0;
     height: 68px;
-    background: linear-gradient(180deg, rgba(0, 0, 0, 0.7) 0%, rgba(0, 0, 0, 0.4) 100%);
-    backdrop-filter: blur(10px);
+    /* Netflix: transparent gradient over the hero; `is-solid` (src/ui/nav.js,
+       toggled past 10px of scroll) fades to the flat #141414 surface. Longhands
+       so the gradient can stay on background-image while background-color
+       animates. */
+    background-color: transparent;
+    background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.7) 10%, rgba(0, 0, 0, 0));
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 0 4%;
     z-index: 1000;
-    transition: background var(--transition-base);
+    transition: background-color 0.3s ease;
 }
 
-.top-nav.scrolled {
-    background: rgba(0, 0, 0, 0.95);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+.top-nav.is-solid {
+    background-color: #141414;
 }
 
 .top-nav-left {
@@ -300,11 +303,13 @@
 }
 
 .content-rows.hero-hidden {
-    /* Cancel the home-row -60px pull-up. Use padding (not margin) so the
-       Back + title row stays below the 68px sticky nav after scroll-to-top:
-       margin leaves the box when the content is scrolled to the viewport top. */
+    /* Cancel the home-row -60px pull-up. `.main` already clears the fixed
+       68px nav (padding-top: 70px), so only a small gap is needed here — the
+       old calc(68px + 1.5rem) doubled the nav offset and left a 162px void
+       above the first Live TV row (F2). The scroll-margin-top below keeps a
+       Back + title row under the nav after scroll-to-top. */
     margin-top: 0;
-    padding-top: calc(68px + 1.5rem);
+    padding-top: 1.5rem;
 }
 
 .content-rows.hero-hidden .content-row-title,
@@ -361,7 +366,34 @@
     color: var(--text);
 }
 
+/* See all grid: Back sits inline before the category title (F2). */
+.content-grid-title .content-grid-back {
+    font-size: 0.875rem;
+    font-weight: 600;
+    margin-right: 0.75rem;
+    vertical-align: middle;
+}
+
+/* Live tiles: a logo must hide the initials. live.css writes the rule as
+   `.channel-logo + .channel-initials` (0,2,0), which loses to its own
+   `.content-card.is-channel .channel-initials` (0,3,0), so both rendered on
+   top of each other. Shim until live.css raises the specificity (F2 report,
+   "Needs from Task E"); remove once that lands. */
+.content-card.is-channel .channel-logo + .channel-initials {
+    display: none;
+}
+
 /* Legacy header (hidden) */
 .header {
     display: none;
+}
+
+/* Desktop (>= 769px): the Categories dropdown replaces the hamburger/sidebar;
+   phones keep the drawer (see responsive.css). */
+@media (min-width: 769px) {
+    #menu-toggle-btn,
+    .sidebar,
+    .sidebar-backdrop {
+        display: none;
+    }
 }

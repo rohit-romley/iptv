@@ -114,22 +114,32 @@ test('handleVodItemClick uses title routing for catalog/search items and never p
   assert.match(handle, /loadSeriesSeasons/);
 });
 
-test('search overlay VOD activation resets leftover drill-down then opens the title', () => {
-  const search = extractMethod(read(MAIN_JS_PATH), 'handleSearchOverlay');
+test('search overlay VOD activation opens the title sheet; the no-modal fallback resets leftover drill-down first', () => {
+  const source = read(MAIN_JS_PATH);
+  const search = extractMethod(source, 'handleSearchOverlay');
   assert.ok(search, 'handleSearchOverlay must exist');
-  assert.match(search, /handleVodItemClick\(movie\)/);
-  assert.match(
-    search,
-    /goBackToMovies|prepareTitleOpen|setViewMode\(\s*['"]movies['"]\s*\)/,
-    'Search must clear leftover seasons/episodes view before opening a title'
-  );
   const vodBranchStart = search.indexOf("type === 'vod'");
   const liveBranchStart = search.indexOf("type === 'live'");
   assert.ok(vodBranchStart !== -1 && liveBranchStart > vodBranchStart, 'search must branch VOD vs live');
   const vodBranch = search.slice(vodBranchStart, liveBranchStart);
   assert.equal(vodBranch.includes('playChannel'), false, 'VOD search results must not fall through to playChannel');
-  assert.match(vodBranch, /handleVodItemClick\(movie\)/);
-  assert.match(vodBranch, /goBackToMovies/);
+  // Modal-first (Netflix): the sheet opens over the results and never touches
+  // the seasons/episodes drill-down underneath; playback resets it later.
+  assert.match(vodBranch, /openDetailOverlay\(movie, 'vod'\)/);
+  const modalIdx = vodBranch.indexOf("openDetailOverlay(movie, 'vod')");
+  const fallbackIdx = vodBranch.indexOf('handleVodItemClick(movie)');
+  assert.ok(modalIdx !== -1 && fallbackIdx > modalIdx, 'modal path precedes the direct-open fallback');
+  // Fallback (no modal root, e.g. /remote): clear leftover view, then open.
+  const fallback = vodBranch.slice(modalIdx);
+  assert.match(
+    fallback,
+    /goBackToMovies|prepareTitleOpen|setViewMode\(\s*['"]movies['"]\s*\)/,
+    'Direct open must clear leftover seasons/episodes view before opening a title'
+  );
+  assert.ok(fallback.indexOf('goBackToMovies') < fallback.indexOf('handleVodItemClick(movie)'));
+  // Live hits play directly (over the search overlay; Back returns to it).
+  const liveBranch = search.slice(liveBranchStart);
+  assert.match(liveBranch, /playChannel\(channel\)/);
 });
 
 test('VOD and episode playback never prompt for a Server API PIN', () => {

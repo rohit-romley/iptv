@@ -4,6 +4,7 @@
  */
 
 export const SEEK_SECONDS = 10;
+export const VOLUME_STEP = 0.1;
 
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
@@ -45,6 +46,12 @@ function shortcutKey(event) {
   if (key === 'ArrowRight' || key === 'Right' || code === 'ArrowRight' || keyCode === 39) {
     return 'ArrowRight';
   }
+  if (key === 'ArrowUp' || key === 'Up' || code === 'ArrowUp' || keyCode === 38) {
+    return 'ArrowUp';
+  }
+  if (key === 'ArrowDown' || key === 'Down' || code === 'ArrowDown' || keyCode === 40) {
+    return 'ArrowDown';
+  }
   return key;
 }
 
@@ -57,6 +64,19 @@ export function resolveSeekTarget(currentTime, delta, duration) {
     next = Math.min(max, next);
   }
   return next;
+}
+
+/**
+ * Next volume after an ArrowUp/ArrowDown step: clamped to [0, 1] and rounded
+ * to the step grid so 0.1 + 0.2 never drifts to 0.30000000000000004. A muted
+ * player counts as 0 so the first ArrowUp restores audio at one step.
+ */
+export function resolveVolumeTarget(currentVolume, delta, { muted = false } = {}) {
+  const current = Number(currentVolume);
+  const safeCurrent = muted || !Number.isFinite(current) ? 0 : current;
+  const next = safeCurrent + Number(delta || 0);
+  const clamped = Math.min(1, Math.max(0, next));
+  return Math.round(clamped * 100) / 100;
 }
 
 export function resolveKeyboardShortcut(event, ui = {}) {
@@ -84,16 +104,28 @@ export function resolveKeyboardShortcut(event, ui = {}) {
     return { type: 'toggle-mute', preventDefault: true };
   }
 
-  if (key === ' ' || key === 'Spacebar') {
+  // Netflix/YouTube: K = play/pause, J/L = ±10 s (arrows do the same).
+  if (key === ' ' || key === 'Spacebar' || ((key === 'k' || key === 'K') && !modified)) {
     if (ui.playerOpen) return { type: 'toggle-play', preventDefault: true };
     return none();
   }
 
-  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+  const seekBack = key === 'ArrowLeft' || ((key === 'j' || key === 'J') && !modified);
+  const seekForward = key === 'ArrowRight' || ((key === 'l' || key === 'L') && !modified);
+  if (seekBack || seekForward) {
     if (!ui.playerOpen || ui.isLive) return none();
     return {
       type: 'seek',
-      delta: key === 'ArrowLeft' ? -SEEK_SECONDS : SEEK_SECONDS,
+      delta: seekBack ? -SEEK_SECONDS : SEEK_SECONDS,
+      preventDefault: true
+    };
+  }
+
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    if (!ui.playerOpen) return none();
+    return {
+      type: key === 'ArrowUp' ? 'volume-up' : 'volume-down',
+      delta: key === 'ArrowUp' ? VOLUME_STEP : -VOLUME_STEP,
       preventDefault: true
     };
   }
@@ -101,4 +133,11 @@ export function resolveKeyboardShortcut(event, ui = {}) {
   return none();
 }
 
-export default { SEEK_SECONDS, isTypingTarget, resolveSeekTarget, resolveKeyboardShortcut };
+export default {
+  SEEK_SECONDS,
+  VOLUME_STEP,
+  isTypingTarget,
+  resolveSeekTarget,
+  resolveVolumeTarget,
+  resolveKeyboardShortcut
+};

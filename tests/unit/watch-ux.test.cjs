@@ -109,12 +109,21 @@ test('Series click drills into seasons as a row then episodes play the clicked e
   assert.match(playEpisode, /getVodUrl\(\s*series\.id,\s*season\.id,\s*episode\.id\s*\)/);
 });
 
-test('Search result click opens the matched VOD title via handleVodItemClick', () => {
-  const search = extractMethod(read(MAIN_JS_PATH), 'handleSearchOverlay');
+test('Search result click opens the matched VOD title in the detail modal (direct open only without a modal root)', () => {
+  const source = read(MAIN_JS_PATH);
+  const search = extractMethod(source, 'handleSearchOverlay');
   assert.ok(search, 'handleSearchOverlay must exist');
   assert.match(search, /globalSearch/);
-  assert.match(search, /handleVodItemClick\(movie\)/);
-  assert.match(search, /search-result-item/);
+  // Netflix / F1+F2: the sheet opens over the search results; the legacy
+  // direct open is only the fallback when there is no modal root (remote page).
+  assert.match(search, /if \(this\.detailModal\)[\s\S]*openDetailOverlay\(movie, 'vod'\)/);
+  assert.match(search, /else \{[\s\S]*handleVodItemClick\(movie\)/);
+  // Tiles are rendered by searchResultTileHtml (VOD card) / channelTileHtml (live).
+  const tile = extractMethod(source, 'searchResultTileHtml');
+  assert.ok(tile, 'searchResultTileHtml must exist');
+  assert.match(tile, /search-result-item/);
+  assert.match(tile, /channelTileHtml\(/);
+  assert.match(search, /searchResultTileHtml\(/);
 });
 
 test('My List persist uses storageService localStorage keys', () => {

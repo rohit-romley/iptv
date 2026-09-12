@@ -57,7 +57,7 @@ import {
   resolveContentCardChrome,
   formatTileMeta
 } from './utils/vod-click.js';
-import { filterCategoriesForTab, formatCategoryRowTitle, classifyVodCategory, resolveLiveGenreLabel, shouldShowVodSeeAll, isCamCategory, isCamVodItem } from './utils/catalog-filters.js';
+import { filterCategoriesForTab, formatCategoryRowTitle, classifyVodCategory, resolveLiveGenreLabel, shouldShowVodSeeAll, isAdultCategory, isCamCategory, isCamVodItem } from './utils/catalog-filters.js';
 import {
   hydrateVodHomeGroupsFromCache,
   patchVodHomeGroups,
@@ -80,7 +80,7 @@ import {
 import { buildMostWatchedRow } from './utils/most-watched.js';
 import { nextRemotePollDecision } from './utils/remote-poll.js';
 import { buildMyListView } from './utils/my-list-view.js';
-import { resolveKeyboardShortcut, resolveSeekTarget } from './utils/keyboard-shortcuts.js';
+import { resolveKeyboardShortcut, resolveSeekTarget, resolveVolumeTarget } from './utils/keyboard-shortcuts.js';
 import { formatPlayerTitle, formatPlaybackTime } from './utils/player-title.js';
 import { firstEpisode, pickNextEpisode, pickNextSeason } from './utils/next-episode.js';
 import {
@@ -98,6 +98,19 @@ import { buildMetaLine } from './utils/detail-meta.js';
 import { displayTitle, parseDisplayTitle, titleChipsHtml } from './utils/display-title.js';
 import { top10RowItems, rankBadgeHtml } from './utils/top10.js';
 import { channelInitials } from './utils/live-tiles.js';
+// F2: Live TV / search channel tiles (kept as a second import: F1's tile test pins the line above).
+import { channelTileHtml } from './utils/live-tiles.js';
+import {
+  rankSearchResults,
+  groupSearchResults,
+  formatSearchSummary,
+  readRecentSearches,
+  pushRecentSearch,
+  clearRecentSearches
+} from './utils/search-results.js';
+import { createPlayerChrome } from './ui/player-chrome.js';
+import { createRouter, parseRoute } from './ui/router.js';
+import { initScrollSolidNav, createCategoriesDropdown } from './ui/nav.js';
 
 // Make copyToClipboard available globally for inline onclick handlers
 window.copyToClipboard = copyToClipboard;
@@ -115,6 +128,14 @@ const EAGER_IMAGE_ROW_COUNT = 2;
 const HERO_GENRE_LIMIT = 3;
 const CONTINUE_WATCHING_ROW_ID = 'continue-watching';
 const DRILL_DOWN_VIEW_MODES = new Set(['seasons', 'episodes']);
+// F2: Next-episode countdown length and the credits window that triggers it.
+const NEXT_UP_COUNTDOWN_SECONDS = 10;
+const NEXT_UP_CREDITS_WINDOW_SECONDS = 12;
+// F2: top-nav `data-category` ↔ router tab (`all` is the Home route).
+const ROUTE_TAB_BY_BROWSE_FILTER = { all: 'home', movies: 'movies', series: 'series', 'my-list': 'my-list' };
+const BROWSE_FILTER_BY_ROUTE_TAB = { home: 'all', movies: 'movies', series: 'series', 'my-list': 'my-list' };
+// F2: search overlay keys handled before the app-level resolver (typing target).
+const SEARCH_NAV_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Enter']);
 
 /**
  * Application Class
@@ -174,6 +195,23 @@ class IPTVApp {
     this.heroMetaTokenFromTmdb = 0;
     this.heroBackdropSwapTimer = null;
     this.suppressHero = false;
+    // F2: Netflix player chrome (src/ui/player-chrome.js), hash router
+    // (src/ui/router.js), nav helpers (src/ui/nav.js).
+    this.playerChrome = null;
+    this.router = null;
+    this.categoriesDropdown = null;
+    this.scrollSolidNav = null;
+    // Episode id whose Next-episode countdown already showed (once per episode).
+    this.nextUpShownForEpisodeId = null;
+    // Modal → Play: the sheet closes for playback, but the URL keeps ?title=
+    // so Back from the player returns to the sheet (Netflix).
+    this.detailClosingForPlayback = false;
+    // window.scrollY per route tab, restored when the tab is re-entered.
+    this.tabScrollPositions = new Map();
+    this.pendingScrollRestore = null;
+    // Search overlay keyboard focus (index into the rendered result tiles).
+    this.searchFocusIndex = -1;
+    this.searchOverlayQuery = '';
     this.currentPlaybackMode = PLAYBACK_MODES.FALLBACK;
     this.isRemoteController = window.location.pathname === '/remote';
     this.isTvReceiver = !this.isRemoteController;
@@ -224,6 +262,10 @@ class IPTVApp {
       // Netflix-style title detail modal (More Info / tile click)
       this.setupDetailModal();
 
+      // F2: solid-on-scroll nav + Categories dropdown + hash router.
+      this.setupNavChrome();
+      this.setupRouter();
+
       // Show HTTPS warning if needed
       if (CONFIG.IS_HTTPS && CONFIG.FEATURES.ENABLE_HTTPS_WARNING) {
         this.showHttpsWarning();
@@ -231,11 +273,21 @@ class IPTVApp {
 
       this.pruneWatchHistoryOnStart();
 
+      // A cold deep link (#/movies, #/series?title=…) loads that tab's rows
+      // first instead of Home followed by a second load.
+      this.applyInitialRouteFilter();
+
       // Load initial data
       await this.loadInitialData();
 
       // Initialize UI
       this.initializeUI();
+
+      // Categories are loaded: the router can now open deep links (tab,
+      // search, title, player) and starts listening to Back/Forward.
+      if (this.router) {
+        this.router.start();
+      }
 
       if (this.isTvReceiver) {
         // G9: verbose TV telemetry only on TVs / ?tvdebug=1 — a desktop was
@@ -277,7 +329,9 @@ class IPTVApp {
       menuToggleBtn: qs('#menu-toggle-btn'),
       searchToggleBtn: qs('#search-toggle-btn'),
       statusText: qs('#status-text'),
-      topNavTabs: qsa('.top-nav-tab'),
+      // Only the tab buttons; #nav-categories-btn shares the class but is the dropdown anchor.
+      topNavTabs: qsa('.top-nav-tab[data-category]'),
+      navCategoriesBtn: qs('#nav-categories-btn'),
 
       // Sidebar
       sidebar: qs('#sidebar'),
@@ -407,20 +461,34 @@ class IPTVApp {
     // row patches (G1); grids keep their own per-card listeners.
     this.elements.contentRows?.addEventListener('click', (e) => this.handleContentRowsClick(e));
 
-    // Top nav scroll
-    window.addEventListener('scroll', debounce(() => this.handleScroll(), 100));
-
-    // Tab switching
+    // Tab switching (sidebar Live TV / Movies & Shows, phones only)
     this.elements.tabButtons.forEach(btn => {
-      btn.addEventListener('click', () => this.handleTabSwitch(btn.dataset.tab));
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        this.router?.setTab(tab === 'live' ? 'live' : this.currentRouteTab());
+        this.handleTabSwitch(tab);
+      });
     });
 
-    // Top nav category tabs
+    // Top nav tabs: Home / Movies / Series / My List / Live TV. The router
+    // records the tab (no echo); the handler applies it.
     this.elements.topNavTabs.forEach(tab => {
-      tab.addEventListener('click', () => this.handleCategoryTab(tab.dataset.category));
+      tab.addEventListener('click', () => {
+        const category = tab.dataset.category;
+        if (category === 'live') {
+          this.router?.setTab('live');
+          this.handleTabSwitch('live');
+          return;
+        }
+        this.router?.setTab(ROUTE_TAB_BY_BROWSE_FILTER[category] || 'home');
+        this.handleCategoryTab(category);
+      });
     });
 
-    // Netflix-like player/browse keys (Esc / Space / arrows)
+    // Search results: recent-search chips + Clear (result tiles bind per render).
+    this.elements.searchOverlayResults?.addEventListener('click', (e) => this.handleSearchResultsClick(e));
+
+    // Netflix-like player/browse keys (Esc / Space / arrows / K J L / M / F)
     document.addEventListener('keydown', (e) => this.handleAppKeydown(e));
 
     // Hero banner buttons
@@ -487,6 +555,109 @@ class IPTVApp {
     });
   }
 
+  /**
+   * F2: nav transparent over the hero → solid on scroll (`is-solid`), and the
+   * desktop Categories dropdown (grouped English / Hindi / Other, adult + CAM
+   * hidden). The dropdown re-renders whenever the store's categories change.
+   */
+  setupNavChrome() {
+    if (this.elements.topNav) {
+      this.scrollSolidNav = initScrollSolidNav(this.elements.topNav);
+    }
+    const anchor = this.elements.navCategoriesBtn;
+    if (!anchor) return;
+    this.categoriesDropdown = createCategoriesDropdown({
+      anchor,
+      categories: store.getState().vodCategories || [],
+      formatTitle: formatCategoryRowTitle,
+      isHidden: (category) => isAdultCategory(category && category.title) || isCamCategory(category && category.title),
+      onSelect: (category) => this.handleCategoryClick(category)
+    });
+    store.subscribe(['vodCategories'], (state) => {
+      const list = (state && state.vodCategories) || store.getState().vodCategories || [];
+      this.categoriesDropdown?.setCategories(list);
+    });
+  }
+
+  /**
+   * F2: hash router. The app is the source of truth for its own actions
+   * (setTab / openTitle / enterPlayer / setSearch never echo); the callbacks
+   * below run only for Back/Forward, deep links and start().
+   */
+  setupRouter() {
+    this.router = createRouter({
+      onTab: (tab) => this.applyRouteTab(tab),
+      onTitle: (id) => {
+        if (id) this.openTitleById(id);
+        else this.closeDetailOverlay();
+      },
+      onPlayer: (on) => {
+        if (!on) this.closeVideoOverlay({ fromRouter: true });
+      },
+      onSearch: (query) => {
+        if (query) this.openSearchOverlay(query);
+        else this.closeSearchOverlay({ fromRouter: true });
+      }
+    });
+  }
+
+  /** Cold deep link to Movies / Series / My List: load that tab first. */
+  applyInitialRouteFilter() {
+    const route = parseRoute(window.location.hash);
+    if (route.search) return;
+    const filter = BROWSE_FILTER_BY_ROUTE_TAB[route.tab];
+    if (filter && filter !== 'all') {
+      this.currentBrowseFilter = filter;
+    }
+  }
+
+  /** Router tab for the current view: `live`, or the browse filter's tab. */
+  currentRouteTab() {
+    if (this.currentTab === 'live') return 'live';
+    return ROUTE_TAB_BY_BROWSE_FILTER[this.currentBrowseFilter || 'all'] || 'home';
+  }
+
+  /** URL-driven tab change (Back/Forward/deep link); no-op when already there. */
+  applyRouteTab(tab) {
+    if (tab === 'live') {
+      if (this.currentTab !== 'live') this.handleTabSwitch('live');
+      return;
+    }
+    const filter = BROWSE_FILTER_BY_ROUTE_TAB[tab] || 'all';
+    const alreadyThere = this.currentTab === 'vod'
+      && this.currentBrowseFilter === filter
+      && this.vodBrowseLayout === 'rows'
+      && !DRILL_DOWN_VIEW_MODES.has(vodState.getViewMode());
+    if (alreadyThere) {
+      this.syncTopNavActive(filter);
+      return;
+    }
+    this.handleCategoryTab(filter);
+  }
+
+  /** Underline the top-nav tab for a browse filter (`live` for the Live TV tab). */
+  syncTopNavActive(category) {
+    this.elements.topNavTabs?.forEach((tab) => {
+      tab.classList.toggle('active', tab.dataset.category === category);
+    });
+  }
+
+  /**
+   * Router → open a title by id (Back/Forward or a cold deep link). Resolves
+   * the record from what is on screen or cached; unknown ids open a sparse
+   * item and let the modal's /meta fill the title.
+   */
+  openTitleById(id) {
+    if (id == null || String(id) === '') return;
+    const key = String(id);
+    const item = this.resolveVodItem(key)
+      || vodState.findCachedMovieById(key)
+      || storageService.findCachedVodMovieById(key)
+      || (storageService.getMyList() || []).find((entry) => entry && String(entry.id) === key)
+      || { id: key, name: 'Loading…' };
+    this.openDetailOverlay({ ...item, type: 'vod' }, 'vod');
+  }
+
   async loadInitialData() {
     logger.info('Loading initial data', {}, 'GENERAL');
 
@@ -496,8 +667,9 @@ class IPTVApp {
         this.elements.statusText.textContent = 'Loading...';
       }
 
-      // Load VOD content by default (Movies & Shows)
-      await this.loadVodHomeRows('all');
+      // Load VOD content by default (Movies & Shows); a deep link may have
+      // preselected Movies / Series / My List (applyInitialRouteFilter).
+      await this.loadVodHomeRows(this.currentBrowseFilter || 'all');
 
     } catch (error) {
       logger.error('Failed to load initial data', {
@@ -536,26 +708,91 @@ class IPTVApp {
   }
 
   // Search methods
-  openSearchOverlay() {
-    logger.ui.info('Opening search overlay');
+  /**
+   * Opens the search overlay. With `initialQuery` (router deep link / Back
+   * into `#/search/<q>`) the query is typed in and searched right away;
+   * otherwise the recent-searches chips show until the user types.
+   */
+  openSearchOverlay(initialQuery = '') {
+    const query = typeof initialQuery === 'string' ? initialQuery.trim() : '';
+    logger.ui.info('Opening search overlay', { query });
+    const alreadyOpen = Boolean(this.elements.searchOverlay?.classList.contains('active'));
     this.elements.searchOverlay?.classList.add('active');
+    this.searchFocusIndex = -1;
 
-    // Clear input and show initial message
     if (this.elements.searchOverlayInput) {
-      this.elements.searchOverlayInput.value = '';
+      this.elements.searchOverlayInput.value = query;
     }
-    if (this.elements.searchOverlayResults) {
-      this.elements.searchOverlayResults.innerHTML = '<p style="text-align: center; color: var(--text-dim); margin-top: 2rem;">Start typing to search...</p>';
+    if (query) {
+      void this.handleSearchOverlay({ target: { value: query } });
+    } else if (!alreadyOpen || this.searchOverlayQuery) {
+      this.searchOverlayQuery = '';
+      this.renderRecentSearches();
     }
 
     this.elements.searchOverlayInput?.focus();
     document.body.style.overflow = 'hidden';
   }
 
-  closeSearchOverlay() {
-    logger.ui.info('Closing search overlay');
+  /** `fromRouter`: Back already removed the search entry — do not pop again. */
+  closeSearchOverlay(options) {
+    const fromRouter = Boolean(options && options.fromRouter);
+    logger.ui.info('Closing search overlay', { fromRouter });
     this.elements.searchOverlay?.classList.remove('active');
-    document.body.style.overflow = '';
+    this.searchFocusIndex = -1;
+    this.searchOverlayQuery = '';
+    // Every call supersedes any search still in flight (the pane is gone).
+    this.searchOverlayRequestId += 1;
+    if (!fromRouter) this.router?.setSearch(null);
+    this.restoreBodyScrollLock();
+  }
+
+  /** Body scroll stays locked while any full-screen layer is still open. */
+  restoreBodyScrollLock() {
+    const playerOpen = Boolean(this.elements.videoOverlay?.classList.contains('active'));
+    const searchOpen = Boolean(this.elements.searchOverlay?.classList.contains('active'));
+    const modalOpen = Boolean(this.detailModal && this.detailModal.isOpen());
+    document.body.style.overflow = playerOpen || searchOpen || modalOpen ? 'hidden' : '';
+  }
+
+  /** Empty search input: recent searches as chips + Clear (Netflix). */
+  renderRecentSearches() {
+    const pane = this.elements.searchOverlayResults;
+    if (!pane) return;
+    const recent = readRecentSearches(window.localStorage);
+    if (!recent.length) {
+      pane.innerHTML = '<p class="search-status">Start typing to search…</p>';
+      return;
+    }
+    const chips = recent
+      .map((term) => `<button type="button" class="search-recent-chip" data-query="${this.escapeHtml(term)}">${this.escapeHtml(term)}</button>`)
+      .join('');
+    pane.innerHTML = `
+      <section class="search-recent" aria-label="Recent searches">
+        <div class="search-recent-header">
+          <span>Recent searches</span>
+          <button type="button" class="search-recent-clear">Clear</button>
+        </div>
+        <div class="search-recent-chips">${chips}</div>
+      </section>
+    `;
+  }
+
+  /** Delegated: recent-search chip → search it; Clear → forget them. */
+  handleSearchResultsClick(event) {
+    const target = event && event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const chip = target.closest('.search-recent-chip[data-query]');
+    if (chip) {
+      const term = chip.dataset.query || '';
+      if (this.elements.searchOverlayInput) this.elements.searchOverlayInput.value = term;
+      void this.handleSearchOverlay({ target: { value: term } });
+      return;
+    }
+    if (target.closest('.search-recent-clear')) {
+      clearRecentSearches(window.localStorage);
+      this.renderRecentSearches();
+    }
   }
 
   handleSearch(e) {
@@ -606,15 +843,19 @@ class IPTVApp {
     // Every call (including clearing) supersedes any search still in flight.
     this.searchOverlayRequestId += 1;
     const requestId = this.searchOverlayRequestId;
+    this.searchOverlayQuery = query;
+    this.searchFocusIndex = -1;
+    // URL mirrors the query (#/search/<q>); clearing returns to the tab.
+    this.router?.setSearch(query || null);
 
-    // Clear results if query is empty
+    // Empty input → recent searches (Netflix shows them until you type).
     if (!query) {
-      this.elements.searchOverlayResults.innerHTML = '<p style="text-align: center; color: var(--text-dim); margin-top: 2rem;">Start typing to search...</p>';
+      this.renderRecentSearches();
       return;
     }
 
     // Show loading state
-    this.elements.searchOverlayResults.innerHTML = '<p style="text-align: center; color: var(--text-dim); margin-top: 2rem;">Searching all content...</p>';
+    this.elements.searchOverlayResults.innerHTML = '<p class="search-status">Searching all content…</p>';
 
     try {
       // Perform global search across all content via API
@@ -624,19 +865,11 @@ class IPTVApp {
       if (requestId !== this.searchOverlayRequestId) return;
 
       // Combine VOD and Live results
-      const vodResults = (searchData.vod || []).map(item => ({
-        ...item,
-        type: 'vod',
-        icon: '🎬'
-      }));
-
-      const liveResults = (searchData.live || []).map(item => ({
-        ...item,
-        type: 'live',
-        icon: '📺'
-      }));
-
-      const results = [...vodResults, ...liveResults];
+      const vodResults = (searchData.vod || []).map(item => ({ ...item, type: 'vod' }));
+      const liveResults = (searchData.live || []).map(item => ({ ...item, type: 'live' }));
+      // Exact > starts-with > word match > contains, then grouped by kind.
+      const results = rankSearchResults([...vodResults, ...liveResults], query);
+      const groups = groupSearchResults(results, { isSeries: (item) => this.isSeriesCategory(item) });
 
       logger.ui.info('Global search completed', {
         query,
@@ -645,64 +878,41 @@ class IPTVApp {
         total: results.length
       });
 
-      // Render search results
       if (results.length === 0) {
         this.elements.searchOverlayResults.innerHTML = `
-          <p style="text-align: center; color: var(--text-dim); margin-top: 2rem;">
-            No results found for "${this.escapeHtml(query)}"
-          </p>
+          <p class="search-empty">No results for “${this.escapeHtml(query)}”. Try a different title.</p>
         `;
         return;
       }
 
-      const resultsHtml = results.map(item => {
-        const imageUrl = item.type === 'vod'
-          ? (item.screenshot_uri || item.logo || '')
-          : (item.logo || '');
-
-        const proxyUrl = imageUrl ? imageProxyService.getProxyUrl(imageUrl) : '';
-
-        const imageHtml = proxyUrl
-          ? `<img src="${proxyUrl}" alt="${this.escapeHtml(item.name)}" loading="lazy" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">`
-          : '';
-
-        const typeLabel = item.type === 'vod' ? 'Movie/Series' : 'Live TV';
-        // Same wording as the row titles: `Series · English`, not `ENGLISH | SERIES`.
-        const metaText = formatCategoryRowTitle(item.category_name || '') || item.tv_genre_id || typeLabel;
-        const watchedHtml = item.type === 'vod' ? this.renderWatchedBadge(item) : '';
-        const ratingBadgeHtml = item.type === 'vod' ? this.ratingBadgeHtml(item, 'vod') : '';
-
-        return `
-          <div class="search-result-item" data-id="${item.id}" data-type="${item.type}">
-            <div class="search-result-image">
-              ${imageHtml}
-              <div class="search-result-placeholder" style="${proxyUrl ? 'display:none;' : ''}">${item.icon}</div>
-              ${watchedHtml}
-              ${ratingBadgeHtml}
-            </div>
-            <div class="search-result-info">
-              <div class="search-result-name">${this.escapeHtml(item.name)}</div>
-              <div class="search-result-meta">${this.escapeHtml(metaText)}</div>
-            </div>
-          </div>
-        `;
-      }).join('');
+      const sections = [
+        { key: 'series', type: 'vod', title: 'Series', items: groups.series },
+        { key: 'movies', type: 'vod', title: 'Movies', items: groups.movies },
+        { key: 'live', type: 'live', title: 'Live TV', items: groups.live }
+      ];
+      const sectionsHtml = sections
+        .filter((section) => section.items.length > 0)
+        .map((section) => {
+          const tiles = section.items.map((item) => this.searchResultTileHtml(item)).join('');
+          return `
+            <section class="search-group" data-group="${section.key}" data-type="${section.type}">
+              <h3 class="search-group-title">${section.title}<span class="search-group-count">(${section.items.length})</span></h3>
+              <div class="search-grid">${tiles}</div>
+            </section>
+          `;
+        })
+        .join('');
 
       this.elements.searchOverlayResults.innerHTML = `
-        <div class="search-results-header">
-          Found ${results.length} result${results.length !== 1 ? 's' : ''} 
-          ${vodResults.length > 0 ? `(${vodResults.length} movies/series` : ''}${vodResults.length > 0 && liveResults.length > 0 ? ', ' : ''}${liveResults.length > 0 ? `${liveResults.length} live channels)` : vodResults.length > 0 ? ')' : ''}
-        </div>
-        <div class="search-results-grid">
-          ${resultsHtml}
-        </div>
+        <div class="search-results-header">${this.escapeHtml(formatSearchSummary(groups))}</div>
+        ${sectionsHtml}
       `;
 
       this.lastSearchResults = results;
       this.hydrateCachedRatings();
 
       // Add click handlers to search results
-      qsa('.search-result-item').forEach(item => {
+      this.searchResultTiles().forEach(item => {
         const badge = item.querySelector('.watched-badge');
         if (badge) {
           badge.addEventListener('click', (event) => {
@@ -714,10 +924,8 @@ class IPTVApp {
         }
         item.addEventListener('click', async () => {
           const id = item.dataset.id;
-          const type = item.dataset.type;
-
-          // Close search overlay
-          this.closeSearchOverlay();
+          const type = item.dataset.type || (item.closest('.search-group')?.dataset.type ?? 'vod');
+          pushRecentSearch(window.localStorage, query);
 
           if (type === 'vod') {
             const movie = results.find(r => String(r.id) === id);
@@ -725,16 +933,18 @@ class IPTVApp {
             // underneath is only reset when playback actually starts.
             if (!movie) return;
             if (this.detailModal) {
-              // F1: search result → detail modal (Netflix); Home stays underneath.
+              // F2: the sheet opens over the search results (search stays underneath; Back returns to it).
               this.openDetailOverlay(movie, 'vod');
             } else {
               // No modal root (remote page): legacy direct open.
+              this.closeSearchOverlay();
               vodState.goBackToMovies();
               await this.handleVodItemClick(movie);
             }
           } else if (type === 'live') {
             const channel = results.find(r => String(r.id) === id);
             if (channel) {
+              // The player sits above the search overlay; Back returns to the results.
               this.playChannel(channel);
             }
           }
@@ -749,11 +959,110 @@ class IPTVApp {
       // Do not paint a stale failure over a newer query's pane either.
       if (requestId !== this.searchOverlayRequestId) return;
       this.elements.searchOverlayResults.innerHTML = `
-        <p style="text-align: center; color: var(--accent); margin-top: 2rem;">
-          Error searching: ${this.escapeHtml(error.message)}
-        </p>
+        <p class="search-status is-error">Error searching: ${this.escapeHtml(error.message)}</p>
       `;
     }
+  }
+
+  /**
+   * One search tile. VOD keeps the portrait `.search-result-item` card with a
+   * clean title (no ` (English) (4K)` tags); live channels reuse the 16:9
+   * channel tile from Live TV.
+   */
+  searchResultTileHtml(item) {
+    if (item.type === 'live') {
+      return channelTileHtml(item, {
+        logoUrl: item.logo ? imageProxyService.getProxyUrl(item.logo) : '',
+        escapeHtml: (text) => this.escapeHtml(text),
+        meta: resolveLiveGenreLabel(item, store.getState().categories || []),
+        isPlaying: this.isChannelPlaying(item)
+      });
+    }
+
+    const imageUrl = item.screenshot_uri || item.logo || '';
+    const proxyUrl = imageUrl ? imageProxyService.getProxyUrl(imageUrl) : '';
+    const cleanName = displayTitle(item) || String(item.name || '');
+    const safeName = this.escapeHtml(cleanName);
+    const imageHtml = proxyUrl
+      ? `<img src="${proxyUrl}" alt="${safeName}" loading="lazy" decoding="async" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">`
+      : '';
+    // Same wording as the row titles: `Series · English`, not `ENGLISH | SERIES`.
+    const metaText = formatCategoryRowTitle(item.category_name || '') || (item.year ? String(item.year) : 'Movie');
+    const chipsHtml = titleChipsHtml(parseDisplayTitle(item.name), { showLanguage: false });
+    const watchedHtml = this.renderWatchedBadge(item);
+    const ratingBadgeHtml = this.ratingBadgeHtml(item, 'vod');
+
+    return `
+      <div class="search-result-item" data-id="${this.escapeHtml(String(item.id))}" data-type="vod" tabindex="-1">
+        <div class="search-result-image">
+          ${imageHtml}
+          <div class="search-result-placeholder" style="${proxyUrl ? 'display:none;' : ''}">${this.escapeHtml(channelInitials(cleanName))}</div>
+          ${watchedHtml}
+          ${ratingBadgeHtml}
+        </div>
+        <div class="search-result-info">
+          <div class="search-result-name">${safeName}</div>
+          <div class="search-result-meta">${chipsHtml}${this.escapeHtml(metaText)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  /** Result tiles in DOM order (VOD cards + live channel tiles). */
+  searchResultTiles() {
+    const pane = this.elements.searchOverlayResults;
+    if (!pane) return [];
+    return Array.from(pane.querySelectorAll('.search-result-item[data-id], .content-card.is-channel[data-id]'));
+  }
+
+  /**
+   * Search overlay keys while the input has focus: ArrowDown/Up move the
+   * focus ring across result tiles, Enter opens the focused tile (or records
+   * the query as a recent search). Esc is the app-level close-search.
+   */
+  handleSearchOverlayKeydown(event) {
+    const key = event.key === 'Up' ? 'ArrowUp' : (event.key === 'Down' ? 'ArrowDown' : event.key);
+    if (!SEARCH_NAV_KEYS.has(key)) return false;
+    const tiles = this.searchResultTiles();
+
+    if (key === 'Enter') {
+      const focused = tiles[this.searchFocusIndex];
+      if (focused) {
+        event.preventDefault();
+        focused.click();
+        return true;
+      }
+      if (this.searchOverlayQuery) {
+        pushRecentSearch(window.localStorage, this.searchOverlayQuery);
+      }
+      return false;
+    }
+
+    if (!tiles.length) return false;
+    event.preventDefault();
+    const step = key === 'ArrowDown' ? 1 : -1;
+    let next = this.searchFocusIndex + step;
+    if (next < -1) next = tiles.length - 1;
+    if (next >= tiles.length) next = -1;
+    this.setSearchFocus(tiles, next);
+    return true;
+  }
+
+  /** -1 → no tile focused (caret back in the input). */
+  setSearchFocus(tiles, index) {
+    tiles.forEach((tile, i) => tile.classList.toggle('is-focused', i === index));
+    this.searchFocusIndex = index;
+    const tile = tiles[index];
+    if (tile && typeof tile.scrollIntoView === 'function') {
+      tile.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  /** Is this channel the one currently on air in the overlay player? */
+  isChannelPlaying(channel) {
+    const current = this.currentPlaybackItem;
+    if (!current || current.type !== 'live' || !channel || channel.id == null) return false;
+    return String(current.id) === String(channel.id);
   }
 
   // Video overlay methods
@@ -888,17 +1197,100 @@ class IPTVApp {
     await this.playEpisode(series, season, episode, { startFromBeginning: true });
   }
 
+  /** Manual Next (transport button): the countdown card must not fire a second time. */
+  handleNextEpisodeClick() {
+    this.hideNextUpCountdown();
+    void this.playNextEpisode();
+  }
+
+  /** Display name for the countdown card: `S2 E5 Title`, or the season for a not-yet-loaded next season. */
+  nextEpisodeDisplayName(target) {
+    if (!target) return '';
+    if (target.episode) {
+      const label = formatPlayerTitle({ series: null, season: target.season, episode: target.episode });
+      if (label) return label;
+      return target.episode.name || target.episode.ename || `Episode ${target.episode.number || ''}`.trim();
+    }
+    return target.season && target.season.name ? `${target.season.name} · Episode 1` : 'Next season';
+  }
+
+  /**
+   * F2: Netflix credits behaviour — once per episode, when the remaining time
+   * enters the credits window (or the video ends), show the Next-episode
+   * countdown; at zero it plays the next episode. Seeking back re-arms it.
+   */
+  maybeShowNextUpCountdown() {
+    if (!this.playerChrome) return;
+    const current = this.currentPlaybackItem;
+    if (!current || current.type !== 'episode') return;
+    const episodeKey = String(current.id);
+    if (this.nextUpShownForEpisodeId === episodeKey) return;
+    const target = this.resolveNextEpisodeTarget();
+    if (!target) return;
+    this.nextUpShownForEpisodeId = episodeKey;
+    this.playerChrome.showNextUpCountdown({
+      title: this.nextEpisodeDisplayName(target),
+      seconds: NEXT_UP_COUNTDOWN_SECONDS
+    });
+  }
+
+  hideNextUpCountdown() {
+    this.playerChrome?.hideNextUpCountdown();
+  }
+
+  /** timeupdate: the countdown belongs to the last N seconds of an episode. */
+  syncNextUpCountdown(video) {
+    if (!video || this.currentPlaybackItem?.type !== 'episode') return;
+    const duration = Number(video.duration);
+    const currentTime = Number(video.currentTime);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime)) return;
+    if (duration - currentTime <= NEXT_UP_CREDITS_WINDOW_SECONDS) {
+      this.maybeShowNextUpCountdown();
+    }
+  }
+
+  /** The user seeked away from the credits: hide the card and let it show again later. */
+  handleSeekAwayFromCredits(video, targetTime = null) {
+    if (!video || this.currentPlaybackItem?.type !== 'episode') return;
+    const duration = Number(video.duration);
+    const currentTime = targetTime == null ? Number(video.currentTime) : Number(targetTime);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime)) return;
+    if (duration - currentTime > NEXT_UP_CREDITS_WINDOW_SECONDS) {
+      this.hideNextUpCountdown();
+      this.nextUpShownForEpisodeId = null;
+    }
+  }
+
+  handleOverlayEnded() {
+    if (this.currentPlaybackItem?.type !== 'episode') return;
+    this.maybeShowNextUpCountdown();
+  }
+
   openVideoOverlay() {
     logger.ui.info('Opening video overlay');
     this.elements.videoOverlay?.classList.add('active');
     this.elements.heroBanner?.classList.add('hidden');
     document.body.style.overflow = 'hidden';
+    // New source: any countdown from the previous episode is void.
+    this.hideNextUpCountdown();
+    this.nextUpShownForEpisodeId = null;
+    this.playerChrome?.setLive(this.isLivePlayback());
+    this.playerChrome?.wake();
+    // URL: `&play=1` so Back closes the player first.
+    this.router?.enterPlayer();
     this.syncVideoTransport();
     this.updatePlaybackModeState(this.videoPlayer.getPlaybackMode(), { reason: 'overlay_open' });
   }
 
-  closeVideoOverlay() {
-    logger.ui.info('Closing video overlay');
+  /**
+   * `fromRouter`: Back already removed the `play=1` entry — do not pop again.
+   * When the player was launched from the detail sheet the URL still carries
+   * `?title=`, so the sheet comes back underneath (Netflix returns to the
+   * title page).
+   */
+  closeVideoOverlay(options) {
+    const fromRouter = Boolean(options && options.fromRouter);
+    logger.ui.info('Closing video overlay', { fromRouter });
     if (this.isVideoFullscreen()) {
       void this.exitRemoteFullscreen();
     }
@@ -907,6 +1299,10 @@ class IPTVApp {
     this.elements.videoOverlay?.classList.remove('active');
     this.setPlayerChromeTitle('');
     this.hideNextEpisodeControl();
+    this.hideNextUpCountdown();
+    this.nextUpShownForEpisodeId = null;
+    if (!fromRouter) this.router?.exitPlayer();
+    const returnToTitleId = this.router ? this.router.current().titleId : null;
     if (!this.suppressHero) {
       this.elements.heroBanner?.classList.remove('hidden');
     }
@@ -933,7 +1329,14 @@ class IPTVApp {
     this.transportSeeking = false;
     this.pendingResumePosition = null;
     this.syncVideoTransport();
-    this.maybeShowMiniPlayerAfterClose(closeCurrentTime);
+    // Back to the title sheet (its Resume button replaces the resume card).
+    const reopenTitle = Boolean(returnToTitleId) && Boolean(this.detailModal) && !this.detailModal.isOpen();
+    if (reopenTitle) {
+      this.openTitleById(returnToTitleId);
+    } else {
+      this.maybeShowMiniPlayerAfterClose(closeCurrentTime);
+    }
+    this.restoreBodyScrollLock();
     this.refreshVodHomeAfterPlayback();
   }
 
@@ -954,7 +1357,7 @@ class IPTVApp {
     });
 
     this.elements.videoNextEpisode?.addEventListener('click', () => {
-      this.playNextEpisode();
+      this.handleNextEpisodeClick();
     });
 
     this.elements.videoFullscreen?.addEventListener('click', () => {
@@ -978,7 +1381,38 @@ class IPTVApp {
       this.videoPlayer.seek(time);
       this.transportSeeking = false;
       this.syncVideoTransport();
+      // Scrubbing out of the credits cancels (and re-arms) the Next-episode card.
+      this.handleSeekAwayFromCredits(video, time);
     });
+
+    // F2: Netflix chrome — auto-hide, click/double-click, flash glyphs,
+    // buffering ring, seek tooltip, speed menu, LIVE pill, Next-up card.
+    // The chrome owns double-click → fullscreen (no separate dblclick handler).
+    const controlsRow = this.elements.videoTransport?.querySelector('.video-transport-row') || qs('.video-transport-row');
+    if (this.elements.videoOverlay && this.elements.videoTransport && this.elements.videoSeek && controlsRow && this.elements.videoFullscreen) {
+      this.playerChrome = createPlayerChrome({
+        overlay: this.elements.videoOverlay,
+        video,
+        transport: this.elements.videoTransport,
+        seekInput: this.elements.videoSeek,
+        controlsRow,
+        fullscreenButton: this.elements.videoFullscreen,
+        onTogglePlay: () => this.toggleOverlayPlayback(),
+        onToggleFullscreen: () => this.toggleVideoFullscreen(),
+        onNextEpisode: () => this.playNextEpisode(),
+        formatTime: formatPlaybackTime
+      });
+    }
+
+    // Explicit paused state for the chrome (its own listeners run first and
+    // clear the override; this pins the actual state after them).
+    ['play', 'pause', 'ended'].forEach((eventName) => {
+      video.addEventListener(eventName, () => {
+        this.playerChrome?.setPaused(video.paused || video.ended);
+      });
+    });
+
+    video.addEventListener('ended', () => this.handleOverlayEnded());
 
     this.elements.videoVolume?.addEventListener('input', (event) => {
       const volume = Number(event.target.value || 0);
@@ -1004,12 +1438,7 @@ class IPTVApp {
       if (!this.transportSeeking) {
         this.syncVideoTransport();
       }
-    });
-
-    video.addEventListener('dblclick', (event) => {
-      if (event.target !== video) return;
-      event.preventDefault();
-      void this.toggleVideoFullscreen();
+      this.syncNextUpCountdown(video);
     });
 
     document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
@@ -1045,10 +1474,29 @@ class IPTVApp {
       if (video.volume === 0) {
         this.videoPlayer.setVolume(1);
       }
+      this.playerChrome?.flash('unmute');
     } else {
       this.videoPlayer.mute();
+      this.playerChrome?.flash('mute');
     }
 
+    this.syncVideoTransport();
+  }
+
+  /** ArrowUp/ArrowDown: ±0.1 volume, clamped; raising from 0 (or muted) unmutes. */
+  adjustOverlayVolume(delta) {
+    const video = this.elements.videoPlayerOverlay;
+    if (!video || !this.elements.videoOverlay?.classList.contains('active')) return;
+    const muted = Boolean(video.muted);
+    const next = resolveVolumeTarget(video.volume, delta, { muted });
+    this.videoPlayer.setVolume(next);
+    if (next > 0 && muted) {
+      this.videoPlayer.unmute();
+    }
+    if (next === 0) {
+      this.videoPlayer.mute();
+    }
+    this.playerChrome?.flash(next === 0 ? 'mute' : 'unmute');
     this.syncVideoTransport();
   }
 
@@ -1091,6 +1539,8 @@ class IPTVApp {
     if (this.elements.videoTransport) {
       this.elements.videoTransport.classList.toggle('is-live', isLive);
     }
+    // Chrome live mode: seek/skip/speed hidden, LIVE pill shown.
+    this.playerChrome?.setLive(isLive);
 
     if (this.elements.videoSeek && !this.transportSeeking) {
       this.elements.videoSeek.max = isLive ? '0' : String(duration || 0);
@@ -1646,6 +2096,17 @@ class IPTVApp {
    * `is-channel`) and chrome decisions come from resolveContentCardChrome.
    */
   contentCardHtml(item, type, group = {}, { eagerImages = true } = {}) {
+    if (type === 'live') {
+      // F2: Netflix-like 16:9 channel tile (logo or initials on a hue, LIVE
+      // pill, channel number). Root stays `.content-card[data-id]` so the
+      // delegated row click handling and Live TV paging are unchanged. The
+      // genre is the row title, so no repeated meta line.
+      return channelTileHtml(item, {
+        logoUrl: item.logo ? imageProxyService.getProxyUrl(item.logo) : '',
+        escapeHtml: (text) => this.escapeHtml(text),
+        isPlaying: this.isChannelPlaying(item)
+      });
+    }
     const chrome = resolveContentCardChrome(item, type);
     const imageUrl = type === 'vod'
       ? (item.screenshot_uri || item.logo || '')
@@ -1937,7 +2398,10 @@ class IPTVApp {
     const gridHtml = `
       <div class="content-grid">
         <div class="content-grid-header">
-          <div class="content-grid-title">${this.escapeHtml(category.title)}</div>
+          <div class="content-grid-title">
+            <button type="button" class="back-button content-grid-back" id="grid-back-btn" aria-label="Back">← Back</button>
+            ${this.escapeHtml(formatCategoryRowTitle(category.title) || category.title)}
+          </div>
           ${sortControlHtml}
         </div>
         <div class="content-grid-items">
@@ -1956,6 +2420,11 @@ class IPTVApp {
           || this.findRenderedItem(card.dataset.id, type);
         await this.handleContentCardClick(event, card, type, resolveItem);
       });
+    });
+
+    // See all → back: the browse tab resumes at its remembered offset (F2).
+    qs('#grid-back-btn')?.addEventListener('click', () => {
+      this.handleCategoryTab(this.currentBrowseFilter || 'all');
     });
 
     // Add load more button handler
@@ -2097,6 +2566,7 @@ class IPTVApp {
 
     this.currentPlaybackItem = {
       type: 'live',
+      id: channel.id,
       title: channel.name || 'Live TV',
       subtitle: resolveLiveGenreLabel(channel, store.getState().categories || [])
     };
@@ -3426,33 +3896,73 @@ class IPTVApp {
     }
   }
 
+  /**
+   * F2: scroll restoration per tab. The position is remembered when leaving
+   * a rows view and restored when that tab is re-entered; anything else
+   * (first visit, See all grid, drill-down) starts at the top.
+   */
+  rememberTabScroll() {
+    if (this.currentTab === 'vod') {
+      if (this.vodBrowseLayout !== 'rows' || DRILL_DOWN_VIEW_MODES.has(vodState.getViewMode())) return;
+    }
+    const key = this.currentRouteTab();
+    this.tabScrollPositions.set(key, Math.max(0, Number(window.scrollY || window.pageYOffset || 0)));
+  }
+
+  /** Saved offset for `tab` (consumed), or null when the tab starts at the top. */
+  takeTabScroll(tab) {
+    if (!this.tabScrollPositions.has(tab)) return null;
+    const saved = this.tabScrollPositions.get(tab);
+    this.tabScrollPositions.delete(tab);
+    return Number.isFinite(saved) && saved > 0 ? saved : null;
+  }
+
+  /** Apply a pending restore once the rows for the tab are on screen. */
+  applyPendingScrollRestore() {
+    const target = this.pendingScrollRestore;
+    if (target == null) return;
+    this.pendingScrollRestore = null;
+    const scroll = () => window.scrollTo(0, target);
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(scroll);
+    } else {
+      scroll();
+    }
+  }
+
   handleTabSwitch(tab) {
     logger.ui.info('Tab switched', { tab });
 
+    this.rememberTabScroll();
+    this.pendingScrollRestore = null;
     this.currentTab = tab;
-    this.scrollToTop();
+    const routeTab = tab === 'live' ? 'live' : this.currentRouteTab();
+    const savedScroll = this.takeTabScroll(routeTab);
+    if (savedScroll == null) {
+      this.scrollToTop();
+    } else {
+      this.pendingScrollRestore = savedScroll;
+    }
 
     this.elements.tabButtons.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
     });
 
-    // B8: top-nav underline follows the tab — clear it on Live TV, restore
-    // the browse filter highlight when switching back to VOD.
+    // B8/F2: top-nav underline follows the tab — Live TV is a top tab now;
+    // switching back to VOD restores the browse filter highlight.
     if (tab === 'live') {
-      this.elements.topNavTabs?.forEach((navTab) => {
-        navTab.classList.toggle('active', false);
-      });
+      this.syncTopNavActive('live');
     } else if (tab === 'vod') {
-      this.elements.topNavTabs?.forEach((navTab) => {
-        navTab.classList.toggle('active', navTab.dataset.category === (this.currentBrowseFilter || 'all'));
-      });
+      this.syncTopNavActive(this.currentBrowseFilter || 'all');
     }
 
     if (tab === 'vod') {
       this.disconnectLiveLoadMore();
-      this.loadVodHomeRows(this.currentBrowseFilter || 'all').catch((error) => {
-        logger.ui.error('Failed to reload VOD home', { error: error.message });
-      });
+      this.loadVodHomeRows(this.currentBrowseFilter || 'all')
+        .then(() => this.applyPendingScrollRestore())
+        .catch((error) => {
+          logger.ui.error('Failed to reload VOD home', { error: error.message });
+        });
     } else if (tab === 'live') {
       // Leaving the VOD rows: stop lazy row loads and hide the VOD hero (G2).
       this.homeLoadId += 1;
@@ -3461,10 +3971,12 @@ class IPTVApp {
       if (this.elements.contentRows) {
         this.elements.contentRows.style.display = '';
       }
-      this.enterLiveTab().catch((error) => {
-        logger.ui.error('Failed to load live channels', { error: error.message });
-        this.setStatusText('Failed to load Live TV');
-      });
+      this.enterLiveTab()
+        .then(() => this.applyPendingScrollRestore())
+        .catch((error) => {
+          logger.ui.error('Failed to load live channels', { error: error.message });
+          this.setStatusText('Failed to load Live TV');
+        });
     }
   }
 
@@ -3699,15 +4211,16 @@ class IPTVApp {
 
   handleCategoryTab(category) {
     logger.ui.info('Category tab clicked', { category });
+    // Leaving the current view: remember where it was scrolled to.
+    this.rememberTabScroll();
+    this.pendingScrollRestore = null;
     this.currentBrowseFilter = category || 'all';
     if (typeof vodState.goBackToMovies === 'function') {
       vodState.goBackToMovies();
     } else if (typeof vodState.setViewMode === 'function') {
       vodState.setViewMode('categories');
     }
-    this.elements.topNavTabs?.forEach((tab) => {
-      tab.classList.toggle('active', tab.dataset.category === this.currentBrowseFilter);
-    });
+    this.syncTopNavActive(this.currentBrowseFilter);
 
     if (this.currentTab !== 'vod') {
       this.currentTab = 'vod';
@@ -3716,14 +4229,23 @@ class IPTVApp {
       });
     }
 
-    this.scrollToTop();
-    this.loadVodHomeRows(this.currentBrowseFilter).catch((error) => {
-      logger.ui.error('Failed to load browse tab', {
-        category,
-        error: error.message
+    // A tab visited before resumes at its saved offset (also See all → back);
+    // otherwise Netflix starts every tab at the top.
+    const savedScroll = this.takeTabScroll(this.currentRouteTab());
+    if (savedScroll == null) {
+      this.scrollToTop();
+    } else {
+      this.pendingScrollRestore = savedScroll;
+    }
+    this.loadVodHomeRows(this.currentBrowseFilter)
+      .then(() => this.applyPendingScrollRestore())
+      .catch((error) => {
+        logger.ui.error('Failed to load browse tab', {
+          category,
+          error: error.message
+        });
+        this.showError('Failed to load catalog');
       });
-      this.showError('Failed to load catalog');
-    });
   }
 
   isSeriesCategory(item) {
@@ -4121,6 +4643,8 @@ class IPTVApp {
     }
     const full = this.hydrateVodItem(item);
     logger.ui.info('Opening detail modal', { id: full.id, name: full.name });
+    // URL: `?title=<id>` so Back closes the sheet (no echo from the router).
+    this.router?.openTitle(full.id);
     // `auto`: the modal loads seasons eagerly on our hint, else when TMDB says series.
     this.detailModal.open(full, { type: 'vod', kind: 'auto' });
   }
@@ -4144,15 +4668,18 @@ class IPTVApp {
     this.openDetailOverlay(normalised, 'vod');
   }
 
-  /** Modal closed (✕ / backdrop / Esc / programmatic). Hook for the F2 router. */
+  /**
+   * Modal closed (✕ / backdrop / Esc / programmatic). Pops the `?title=`
+   * entry — except when the sheet is closing to start playback, where the
+   * URL keeps the title so Back from the player returns to the sheet.
+   */
   handleDetailModalClosed() {
+    if (!this.detailClosingForPlayback) {
+      this.router?.closeTitle();
+    }
     // The module drops body.dm-open itself; only clear our own inline lock
     // when no other overlay still needs it.
-    const playerOpen = Boolean(this.elements.videoOverlay?.classList.contains('active'));
-    const searchOpen = Boolean(this.elements.searchOverlay?.classList.contains('active'));
-    if (!playerOpen && !searchOpen) {
-      document.body.style.overflow = '';
-    }
+    this.restoreBodyScrollLock();
   }
 
   /**
@@ -4170,7 +4697,11 @@ class IPTVApp {
   /** Modal ▶ on a movie (or a series whose seasons never loaded). */
   playVodFromDetail(item, { resume = true } = {}) {
     if (!item) return;
+    // Close the sheet for playback without dropping `?title=` from the URL
+    // (Back from the player returns to the sheet).
+    this.detailClosingForPlayback = true;
     this.detailModal?.close();
+    this.detailClosingForPlayback = false;
     this.resetDrillDownForPlayback(null);
     // "Play" on a finished title starts over; "Resume" keeps the saved position.
     void this.handleVodItemClick(item, { startFromBeginning: !resume });
@@ -4184,7 +4715,11 @@ class IPTVApp {
    */
   async playEpisodeFromDetail(series, season, episode, { resume = false } = {}) {
     if (!series || !season || !episode) return;
+    // Close the sheet for playback without dropping `?title=` from the URL
+    // (Back from the player returns to the sheet).
+    this.detailClosingForPlayback = true;
     this.detailModal?.close();
+    this.detailClosingForPlayback = false;
     this.resetDrillDownForPlayback(series.id);
 
     const seasons = this.detailSeasonsBySeries[String(series.id)]
@@ -4833,6 +5368,18 @@ class IPTVApp {
 
     // Close sidebar
     this.closeSidebar();
+    // Leaving the rows for the See all grid: remember the offset so Back /
+    // the tab button returns to the same spot (F2).
+    this.rememberTabScroll();
+    this.pendingScrollRestore = null;
+    if (this.currentTab !== 'vod') {
+      this.currentTab = 'vod';
+      this.elements.tabButtons.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === 'vod');
+      });
+      this.disconnectLiveLoadMore();
+    }
+    this.scrollToTop();
     // Leaving the Home rows: stop lazy row loads and drop their Swipers.
     this.disconnectHomeObservers();
     swiperManager.destroyAll();
@@ -4930,16 +5477,7 @@ class IPTVApp {
     });
   }
 
-  // Scroll handling
-  handleScroll() {
-    const scrollY = window.scrollY;
-
-    if (scrollY > 50) {
-      this.elements.topNav?.classList.add('scrolled');
-    } else {
-      this.elements.topNav?.classList.remove('scrolled');
-    }
-  }
+  // Nav solid-on-scroll lives in src/ui/nav.js (initScrollSolidNav → `is-solid`).
 
   handleAppKeydown(event) {
     // The subtitle modal consumes Escape first: closing it must not also
@@ -4954,10 +5492,20 @@ class IPTVApp {
       return;
     }
 
+    const playerOpen = Boolean(this.elements.videoOverlay?.classList.contains('active'));
+    const detailOpen = Boolean(this.detailModal && this.detailModal.isOpen());
+    const searchOpen = Boolean(this.elements.searchOverlay?.classList.contains('active'));
+
+    // Search overlay on top (no player / sheet above it): ArrowDown/Up walk
+    // the result tiles, Enter opens the focused one. Esc falls through.
+    if (searchOpen && !playerOpen && !detailOpen && !isEscapeKey) {
+      if (this.handleSearchOverlayKeydown(event)) return;
+    }
+
     const action = resolveKeyboardShortcut(event, {
-      playerOpen: Boolean(this.elements.videoOverlay?.classList.contains('active')),
-      detailOpen: Boolean(this.detailModal && this.detailModal.isOpen()),
-      searchOpen: Boolean(this.elements.searchOverlay?.classList.contains('active')),
+      playerOpen,
+      detailOpen,
+      searchOpen,
       sidebarOpen: Boolean(this.elements.sidebar?.classList.contains('open')),
       isLive: this.isLivePlayback(),
       isFullscreen: this.isVideoFullscreen(),
@@ -4981,8 +5529,16 @@ class IPTVApp {
       case 'close-sidebar':
         this.closeSidebar();
         break;
-      case 'toggle-play':
+      case 'toggle-play': {
+        // Flash the action (▶ when starting, ❚❚ when pausing) before the async toggle.
+        const video = this.elements.videoPlayerOverlay;
+        if (video) this.playerChrome?.flash(video.paused ? 'play' : 'pause');
         this.toggleOverlayPlayback();
+        break;
+      }
+      case 'volume-up':
+      case 'volume-down':
+        this.adjustOverlayVolume(action.delta);
         break;
       case 'toggle-fullscreen':
         void this.toggleVideoFullscreen();
@@ -5008,6 +5564,11 @@ class IPTVApp {
     const duration = Number(this.videoPlayer.getDuration() || 0);
     const next = resolveSeekTarget(current, delta, duration);
     this.videoPlayer.seek(next);
+    // «10 / 10» glyph for both the transport skips and the arrow / J / L keys.
+    this.playerChrome?.flash(delta < 0 ? 'back' : 'forward');
+    if (delta < 0) {
+      this.handleSeekAwayFromCredits(this.elements.videoPlayerOverlay, next);
+    }
     this.syncVideoTransport();
   }
 

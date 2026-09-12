@@ -33,7 +33,13 @@
         font-size: 1.25rem;
     }
 
-    /* Home / Movies / Series / My List: second row, horizontally scrollable, scrollbar hidden. */
+    /* Phones keep the hamburger drawer for categories; the desktop
+       Categories ▾ dropdown would only add a sixth scrolling tab (F2). */
+    #nav-categories-btn {
+        display: none;
+    }
+
+    /* Home / Movies / Series / My List / Live TV: second row, horizontally scrollable, scrollbar hidden. */
     .top-nav-center {
         display: flex;
         order: 3;
