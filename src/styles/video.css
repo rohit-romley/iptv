@@ -109,8 +109,9 @@
 
 .video-overlay-close {
     position: absolute;
-    top: 2rem;
-    right: 2rem;
+    /* 24px from the corner: matches the title in .video-overlay-controls. */
+    top: 1.5rem;
+    right: 1.5rem;
     background: rgba(0, 0, 0, 0.7);
     border: 2px solid rgba(255, 255, 255, 0.5);
     color: white;
@@ -133,13 +134,23 @@
     transform: scale(1.1);
 }
 
+/* Full-bleed (Netflix): the player IS the viewport. The <video> letterboxes
+   itself with object-fit: contain, so there is never a visible box edge
+   between video and overlay. Scoped to the overlay - the mini player has its
+   own .mini-player container and is untouched. */
 .video-overlay-player {
     position: relative;
-    width: 90%;
-    max-width: 1600px;
-    aspect-ratio: 16 / 9;
+    width: 100%;
+    height: 100%;
     background: #000;
     overflow: hidden;
+}
+
+.video-overlay.active .video-overlay-player {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    aspect-ratio: auto;
 }
 
 .video-overlay-player video {
@@ -189,8 +200,11 @@
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
-    padding: 2.75rem 1.25rem 1rem;
-    background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.88) 72%);
+    /* Controls row sits ~28px above the bottom edge of the full-bleed player.
+       The dark gradient behind it is the .video-overlay-player::after scrim
+       (player-chrome.css), so the transport itself stays transparent. */
+    padding: 1rem 2rem 1.75rem;
+    background: none;
     color: var(--text);
 }
 
@@ -846,9 +860,10 @@
 /* Subtitle Button and Controls */
 .video-overlay-controls {
     position: absolute;
-    top: 2rem;
-    left: 2rem;
-    right: 6.5rem;
+    /* Title ~24px from the top-left of the full-bleed player (Netflix). */
+    top: 1.5rem;
+    left: 1.5rem;
+    right: 6rem;
     z-index: 2001;
     display: flex;
     align-items: center;
@@ -1268,13 +1283,14 @@
 /* Responsive */
 @media (max-width: 768px) {
     .video-transport {
-        padding: 2rem 0.85rem 0.85rem;
+        padding: 0.75rem 1rem 1.25rem;
         gap: 0.45rem;
     }
 
+    /* Keep >= 40px touch targets on tablets/phones. */
     .video-transport-btn {
-        width: 38px;
-        height: 38px;
+        width: 40px;
+        height: 40px;
     }
 
     .video-volume {
@@ -1360,7 +1376,7 @@
    all fit on one transport row - shrink the buttons and let the row wrap. */
 @media (max-width: 480px) {
     .video-transport {
-        padding: 1.5rem 0.6rem 0.6rem;
+        padding: 0.5rem 0.6rem 0.9rem;
     }
 
     .video-transport-row {

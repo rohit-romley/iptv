@@ -5,6 +5,51 @@
    Chrome 56 (TVIP legacy) safe: no parent selectors, no inset, no aspect-ratio. */
 
 /* ---------------------------------------------------------------- */
+/* 0. Scrims (Netflix): dark gradients behind the chrome              */
+/* ---------------------------------------------------------------- */
+
+/* Pseudo-elements on the full-bleed .video-overlay-player (position:
+   relative, no z-index of its own) so they paint above the static <video>
+   (z-index 1) and below everything positioned with a higher z-index:
+   #video-error-message 2001, .video-transport 2002, .player-spinner /
+   .player-flash 2003, .player-next-up 2004. Close/title live on the overlay
+   itself at 2001. pointer-events:none so they never take a click. Explicit
+   top/left/right/bottom instead of `inset` (Chrome 56). */
+.video-overlay-player::before,
+.video-overlay-player::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 1;
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 0.3s ease;
+}
+
+/* Top scrim behind the title (.video-overlay-controls) and close button. */
+.video-overlay-player::before {
+    top: 0;
+    height: 120px;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+}
+
+/* Bottom scrim behind the transport. Tall enough that the controls row still
+   sits on it in live mode (.is-live hides the seek bar so the row drops
+   ~30px lower) and over a bright ticker. */
+.video-overlay-player::after {
+    bottom: 0;
+    height: 200px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0));
+}
+
+/* Scrims fade with the chrome (same 0.3s as the controls below). */
+.video-overlay.chrome-idle .video-overlay-player::before,
+.video-overlay.chrome-idle .video-overlay-player::after {
+    opacity: 0;
+}
+
+/* ---------------------------------------------------------------- */
 /* 1. Idle auto-hide                                                 */
 /* ---------------------------------------------------------------- */
 
