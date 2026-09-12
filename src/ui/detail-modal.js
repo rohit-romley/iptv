@@ -12,13 +12,16 @@
  * a newer open() or close() bumps the token and late results are dropped.
  */
 
-import { isInProgressPlayback } from '../utils/watch-status.js';
+import { isInProgressPlayback, resolveWatchKind } from '../utils/watch-status.js';
 import {
   buildMetaLine,
   episodeDisplayName,
   formatRuntime,
   formatTimeLeft,
+  isSeasonComplete,
   mergeEpisodeMeta,
+  nextSeasonAfter,
+  normalizeProgressMap,
   parseTitleTags,
   pickNextUpEpisode,
   pickNextUpSeason,
@@ -27,8 +30,7 @@ import {
 } from '../utils/detail-meta.js';
 
 const NOT_A_SERIES_RE = /not a series/i;
-const SERIES_CATEGORY_RE = /series|show|anime/i;
-const FOCUSABLE_SELECTOR = 'button, select, [tabindex]';
+const FOCUSABLE_SELECTOR = 'a[href], button, input, select, textarea, iframe, [tabindex]';
 const PROXY_URL_RE = /^(?:\/api\/image\?|data:|blob:)/;
 const TRAILER_EMBED_BASE = 'https://www.youtube-nocookie.com/embed/';
 const BLANK_PAGE = 'about:blank';
@@ -51,6 +53,11 @@ function seasonNumber(season) {
   return Number.isFinite(value) ? value : NaN;
 }
 
+/** Key for the per-instance season cache and the episodesBySeason map. */
+function seasonKey(season) {
+  return String(seasonNumber(season));
+}
+
 function sortSeasons(seasons) {
   return (Array.isArray(seasons) ? seasons.filter(Boolean) : []).slice().sort((left, right) => {
     const a = seasonNumber(left);
@@ -68,15 +75,16 @@ function seasonLabel(season) {
   return Number.isNaN(number) ? 'Season' : `Season ${number}`;
 }
 
+/** Tile meta label; shares the kind / category heuristics with watch-status.js. */
 function similarKindLabel(similar) {
-  const kind = String(similar.kind || '').toLowerCase();
-  if (kind === 'series') return 'Series';
-  if (kind === 'movie') return 'Movie';
-  return SERIES_CATEGORY_RE.test(String(similar.category_title || similar.category_name || '')) ? 'Series' : 'Movie';
+  return resolveWatchKind(similar) === 'series' ? 'Series' : 'Movie';
 }
 
+/** Message from an Error, a `{ error }` JSON payload or a bare string rejection. */
 function errorMessage(error) {
-  return String((error && error.message) || error || '');
+  if (error == null) return '';
+  if (typeof error === 'string') return error;
+  return String(error.message || error.error || '');
 }
 
 class DetailModal {
@@ -97,6 +105,7 @@ class DetailModal {
     this.seasonCache = new Map();
     this.currentSeason = null;
     this.seasonsRequested = false;
+    this.seasonsLoaded = false;
     this.progressMap = {};
     this.similarItems = new Map();
     this.previousFocus = null;
@@ -327,6 +336,7 @@ class DetailModal {
     this.seasonCache = new Map();
     this.currentSeason = null;
     this.seasonsRequested = false;
+    this.seasonsLoaded = false;
     this.progressMap = {};
     this.similarItems = new Map();
     this.stopTrailer();
@@ -512,7 +522,7 @@ class DetailModal {
       year: meta.year || item.year,
       runtime: meta.runtime != null ? meta.runtime : item.time,
       numberOfSeasons: meta.numberOfSeasons,
-      rating: meta.voteAverage,
+      rating: meta.voteAverage || item.rating_imdb,
       certification: meta.certification
     });
     const castNames = Array.isArray(meta.cast)
@@ -540,15 +550,20 @@ class DetailModal {
       const card = make(this.doc, 'button', 'dm-similar-card');
       card.setAttribute('type', 'button');
       card.setAttribute('data-id', id);
+      // 2:3 box around the img: padding-bottom sizing must live on a wrapper,
+      // padding on a replaced element does not paint (Chrome 56 fallback).
+      const posterBox = make(this.doc, 'div', 'dm-similar-poster');
       const img = make(this.doc, 'img');
       img.setAttribute('alt', '');
       img.setAttribute('loading', 'lazy');
       const poster = this.resolveImage(similar.screenshot_uri || similar.poster, 'poster');
       if (poster) img.src = poster;
+      else posterBox.classList.add('is-empty');
+      posterBox.appendChild(img);
       const title = parseTitleTags(similar.name).title || String(similar.name || '');
       const year = String(similar.year || '').match(/\d{4}/);
       const metaText = [year ? year[0] : '', similarKindLabel(similar)].filter(Boolean).join(' · ');
-      card.append(img, make(this.doc, 'span', 'dm-similar-title', title), make(this.doc, 'span', 'dm-similar-meta', metaText));
+      card.append(posterBox, make(this.doc, 'span', 'dm-similar-title', title), make(this.doc, 'span', 'dm-similar-meta', metaText));
       grid.appendChild(card);
     });
     this.el.similar.hidden = this.similarItems.size === 0;
@@ -564,31 +579,59 @@ class DetailModal {
         const list = sortSeasons(seasons);
         this.kind = 'series';
         this.seasons = list;
-        this.progressMap = this.call('getEpisodeProgress', item.id) || {};
+        this.seasonsLoaded = true;
+        // Entries are kept whole (timestamp, season_number) — the next-up
+        // pickers depend on them.
+        this.progressMap = normalizeProgressMap(this.call('getEpisodeProgress', item.id));
         this.el.episodes.hidden = false;
         if (list.length === 0) {
           this.renderEpisodes([]);
-          this.setPlayBusy(false);
-          this.updatePlayLabel();
+          this.settlePlay();
           return null;
         }
         this.renderSeasonSelect(list);
         const first = pickNextUpSeason(list, this.progressMap) || list[0];
         this.el.seasonSelect.value = String(seasonNumber(first));
-        return this.loadSeason(first, token);
+        return this.loadInitialSeason(first, token);
       })
       .catch((error) => {
         if (this.isStale(token)) return;
         // Movies answer 'This is not a series' — expected, fall back quietly.
         this.kind = 'movie';
         this.seasons = [];
+        this.seasonsLoaded = false;
         this.el.episodes.hidden = true;
-        this.setPlayBusy(false);
         this.renderMovieProgress();
-        this.updatePlayLabel();
+        this.settlePlay();
         const message = errorMessage(error);
         if (!NOT_A_SERIES_RE.test(message)) console.warn('[detail-modal] fetchSeasons failed', message);
       });
+  }
+
+  /**
+   * Load the initially selected season and, while it is fully watched and a
+   * later season exists, keep advancing so Play offers e.g. `Play S2:E1`
+   * instead of restarting a finished season. Play stays busy until the chain
+   * settles; a user-driven season change during the chain stops it.
+   */
+  loadInitialSeason(season, token) {
+    return this.loadSeason(season, token).then(() => {
+      if (this.isStale(token)) return undefined;
+      const episodes = this.seasonCache.get(seasonKey(season));
+      const next = nextSeasonAfter(this.seasons, season);
+      if (next && this.currentSeason === season && isSeasonComplete(episodes, this.progressMap, season)) {
+        this.el.seasonSelect.value = String(seasonNumber(next));
+        return this.loadInitialSeason(next, token);
+      }
+      this.settlePlay();
+      return undefined;
+    });
+  }
+
+  /** Re-enable Play and refresh its label once the next-up target is known. */
+  settlePlay() {
+    this.setPlayBusy(false);
+    this.updatePlayLabel();
   }
 
   renderSeasonSelect(seasons) {
@@ -606,17 +649,23 @@ class DetailModal {
     const wanted = Number(this.el.seasonSelect.value);
     const season = this.seasons.find((candidate) => seasonNumber(candidate) === wanted);
     if (!season) return;
-    this.loadSeason(season, this.openToken).catch(() => {});
+    const token = this.openToken;
+    this.loadSeason(season, token)
+      .then(() => { if (!this.isStale(token)) this.settlePlay(); })
+      .catch(() => {});
   }
 
+  /**
+   * Fetch + render one season (cached per instance). Resolves once the rows
+   * are rendered or the failure is shown; never rejects. Callers decide when
+   * Play is settled (see loadInitialSeason / onSeasonChange).
+   */
   loadSeason(season, token) {
-    const key = String(seasonNumber(season));
+    const key = seasonKey(season);
     this.currentSeason = season;
     const cached = this.seasonCache.get(key);
     if (cached) {
       this.renderEpisodes(cached);
-      this.setPlayBusy(false);
-      this.updatePlayLabel();
       return Promise.resolve();
     }
     this.el.episodeList.setAttribute('aria-busy', 'true');
@@ -638,8 +687,6 @@ class DetailModal {
       .then(() => {
         if (this.isStale(token)) return;
         this.el.episodeList.removeAttribute('aria-busy');
-        this.setPlayBusy(false);
-        this.updatePlayLabel();
       });
   }
 
@@ -689,23 +736,31 @@ class DetailModal {
 
   handlePlay() {
     if (!this.item || this.el.play.disabled) return;
-    const nextUp = this.nextUp();
-    if (nextUp && nextUp.episode) {
-      this.call('onPlayEpisode', this.item, nextUp.season, nextUp.episode, { resume: !!nextUp.resume });
+    if (this.kind === 'series' && this.seasonsLoaded) {
+      const nextUp = this.nextUp();
+      if (nextUp && nextUp.episode) {
+        this.call('onPlayEpisode', this.item, nextUp.season, nextUp.episode, { resume: !!nextUp.resume });
+      } else {
+        // Seasons are known but hold no playable episode: never hand the
+        // series id to the movie player.
+        this.call('showToast', 'No episodes found', { type: 'info' });
+      }
       return;
     }
-    const progress = this.kind === 'movie' ? this.call('getMovieProgress', this.item) : null;
-    this.call('onPlay', this.item, { resume: isInProgressPlayback(progress) });
+    // Movie — or a series whose seasons could not be loaded, which main.js
+    // resolves through its own series probe.
+    const progress = this.call('getMovieProgress', this.item);
+    this.call('onPlay', this.item, { resume: !!isInProgressPlayback(progress) });
   }
 
   playEpisodeRow(row) {
     if (!row || !this.currentSeason) return;
     const id = row.getAttribute('data-episode-id');
-    const episodes = this.seasonCache.get(String(seasonNumber(this.currentSeason))) || [];
+    const episodes = this.seasonCache.get(seasonKey(this.currentSeason)) || [];
     const episode = episodes.find((candidate) => String(candidate.id) === id);
     if (!episode) return;
     const progress = this.progressMap[String(episode.id)] || null;
-    this.call('onPlayEpisode', this.item, this.currentSeason, episode, { resume: isInProgressPlayback(progress) });
+    this.call('onPlayEpisode', this.item, this.currentSeason, episode, { resume: !!isInProgressPlayback(progress) });
   }
 
   onEpisodeListClick(event) {
@@ -731,12 +786,18 @@ class DetailModal {
     if (similar) this.call('onOpenTitle', similar);
   }
 
+  /** True while `item` is still the title on screen (a slow toggle may outlive it). */
+  isShowing(item) {
+    return this.opened && !!this.item && !!item && String(this.item.id) === String(item.id);
+  }
+
   toggleList() {
-    if (!this.item) return;
-    const result = this.call('toggleMyList', this.item);
+    const item = this.item;
+    if (!item) return;
+    const result = this.call('toggleMyList', item);
     const apply = (value) => {
-      const on = typeof value === 'boolean' ? value : !!this.call('isInMyList', this.item);
-      this.setListState(on);
+      const on = typeof value === 'boolean' ? value : !!this.call('isInMyList', item);
+      if (this.isShowing(item)) this.setListState(on);
       this.call('showToast', on ? 'Added to My List' : 'Removed from My List', { type: 'success' });
     };
     if (result && typeof result.then === 'function') result.then(apply, () => {});
@@ -744,11 +805,12 @@ class DetailModal {
   }
 
   toggleWatched() {
-    if (!this.item) return;
-    const result = this.call('toggleWatched', this.item);
+    const item = this.item;
+    if (!item) return;
+    const result = this.call('toggleWatched', item);
     const apply = (value) => {
-      const on = typeof value === 'boolean' ? value : !!this.call('isWatched', this.item);
-      this.setWatchedState(on);
+      const on = typeof value === 'boolean' ? value : !!this.call('isWatched', item);
+      if (this.isShowing(item)) this.setWatchedState(on);
       this.call('showToast', on ? 'Marked as watched' : 'Marked as unwatched', { type: 'success' });
     };
     if (result && typeof result.then === 'function') result.then(apply, () => {});
@@ -827,15 +889,15 @@ class DetailModal {
  * @param {object} options
  * @param {HTMLElement} options.root            #detail-overlay; the module owns its children
  * @param {Document}    [options.documentRef]   defaults to the global document
- * @param {Function}    [options.escapeHtml]    accepted for interface parity; unused because
- *                                              all text is written through textContent
  * @param {Function}    [options.imageUrl]      (portalUrl, { variant }) → src for portal images;
  *                                              `/api/image?…` URLs from /meta are used as-is
  * @param {object}      options.callbacks       see the Task C brief for the full list
+ *
+ * main.js also passes `escapeHtml` (interface parity with the legacy sheet);
+ * it is ignored because every string here is written through textContent.
  */
-export function createDetailModal({ root, documentRef = document, escapeHtml, imageUrl, callbacks } = {}) {
+export function createDetailModal({ root, documentRef = document, imageUrl, callbacks } = {}) {
   if (!root) throw new Error('createDetailModal: root element is required');
-  void escapeHtml;
   const modal = new DetailModal({ root, documentRef, imageUrl, callbacks });
   return {
     open: (item, options) => modal.open(item, options),

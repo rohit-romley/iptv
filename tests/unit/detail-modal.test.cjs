@@ -455,6 +455,167 @@ test('series path: fetchSeasons → fetchEpisodes + fetchSeasonMeta, rows render
   assert.equal(section.querySelectorAll('.dm-episode')[0].querySelector('.dm-ep-title').textContent, 'Pilot');
 });
 
+test('next-up spans seasons: a fully watched season advances to the first unwatched episode of the next one', async () => {
+  const seasons = [{ id: 's1', name: 'Season 1', season_number: 1 }, { id: 's2', name: 'Season 2', season_number: 2 }, { id: 's3', name: 'Season 3', season_number: 3 }];
+  const episodes = {
+    s1: [{ id: 'e1', number: 1, name: 'Episode 1' }, { id: 'e2', number: 2, name: 'Episode 2' }],
+    s2: [{ id: 'e3', number: 1, name: 'Episode 1' }, { id: 'e4', number: 2, name: 'Episode 2' }],
+    s3: [{ id: 'e5', number: 1, name: 'Episode 1' }]
+  };
+  const done = (timestamp, season_number, episode_number) => ({ position: 2950, duration: 3000, timestamp, season_number, episode_number });
+  const h = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => seasons,
+    fetchEpisodes: async (item, season) => episodes[season.id],
+    // Most recent progress is the S1 finale, and S1 is complete.
+    getEpisodeProgress: () => ({ e1: done(1, 1, 1), e2: done(2, 1, 2) })
+  });
+  const modal = await createModal(h);
+  modal.open(SERIES);
+  await settle();
+
+  const eps = callNames(h.calls, 'fetchEpisodes').map((c) => c[2].id);
+  assert.deepEqual(eps, ['s1', 's2'], 'loads the completed season, then the next one — and stops there');
+  assert.deepEqual(callNames(h.calls, 'fetchSeasonMeta').map((c) => c[2]), [1, 2]);
+  const section = h.root.querySelector('.dm-episodes');
+  assert.equal(section.querySelector('.dm-season-select').value, '2', 'the next-up season is selected');
+  assert.deepEqual(section.querySelectorAll('.dm-episode').map((row) => row.getAttribute('data-episode-id')), ['e3', 'e4']);
+
+  const play = h.root.querySelector('.dm-play');
+  assert.equal(play.disabled, false);
+  assert.equal(play.textContent, '▶ Play S2:E1');
+  play.click();
+  const plays = callNames(h.calls, 'onPlayEpisode');
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0][2].id, 's2');
+  assert.equal(plays[0][3].id, 'e3');
+  assert.deepEqual(plays[0][4], { resume: false });
+
+  // Every season complete → chain ends on the last season, Play offers the first episode.
+  const all = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => seasons,
+    fetchEpisodes: async (item, season) => episodes[season.id],
+    getEpisodeProgress: () => ({ e1: done(1, 1, 1), e2: done(2, 1, 2), e3: done(3, 2, 1), e4: done(4, 2, 2), e5: done(5, 3, 1) })
+  });
+  const m2 = await createModal(all);
+  m2.open(SERIES);
+  await settle();
+  assert.deepEqual(callNames(all.calls, 'fetchEpisodes').map((c) => c[2].id), ['s3']);
+  assert.equal(all.root.querySelector('.dm-play').disabled, false, 'never left busy');
+  assert.equal(all.root.querySelector('.dm-play').textContent, '▶ Play S3:E1');
+});
+
+test('resume is always a boolean and a series with no episodes never plays as a movie', async () => {
+  const h = makeHarness();
+  const modal = await createModal(h);
+  modal.open(MOVIE);
+  h.root.querySelector('.dm-play').click();
+  const plays = callNames(h.calls, 'onPlay');
+  assert.equal(plays.length, 1);
+  assert.deepEqual(plays[0][2], { resume: false }, 'no saved progress → resume:false, not null');
+
+  const rowHarness = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: async () => [{ id: 'e1', number: 1, name: 'Episode 1' }]
+  });
+  const m2 = await createModal(rowHarness);
+  m2.open(SERIES);
+  await settle();
+  rowHarness.root.querySelector('.dm-episode').click();
+  assert.deepEqual(callNames(rowHarness.calls, 'onPlayEpisode')[0][4], { resume: false });
+
+  const empty = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: async () => []
+  });
+  const m3 = await createModal(empty);
+  m3.open(SERIES);
+  await settle();
+  const play = empty.root.querySelector('.dm-play');
+  assert.equal(play.disabled, false);
+  play.click();
+  assert.equal(callNames(empty.calls, 'onPlay').length, 0, 'series id is never handed to the movie player');
+  assert.equal(callNames(empty.calls, 'onPlayEpisode').length, 0);
+  const toasts = callNames(empty.calls, 'showToast');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0][1], 'No episodes found');
+});
+
+test('fetchSeasons rejections: string / { error } payloads saying "not a series" stay silent', async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const asString = makeHarness({ isSeriesHint: () => true, fetchSeasons: async () => { throw 'This is not a series'; } });
+    const m1 = await createModal(asString);
+    m1.open(MOVIE);
+    await settle();
+    assert.equal(asString.root.querySelector('.dm-episodes').hidden, true);
+    assert.equal(asString.root.querySelector('.dm-play').disabled, false);
+
+    const asPayload = makeHarness({ isSeriesHint: () => true, fetchSeasons: async () => { throw { error: 'Item is not a series' }; } });
+    const m2 = await createModal(asPayload);
+    m2.open(MOVIE);
+    await settle();
+    assert.equal(asPayload.root.querySelector('.dm-episodes').hidden, true);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(warnings, []);
+});
+
+test('a slow toggle resolving after a newer open() does not touch the new title', async () => {
+  let resolveToggle;
+  const h = makeHarness({
+    toggleMyList: () => new Promise((resolve) => { resolveToggle = resolve; }),
+    isInMyList: () => false
+  });
+  const modal = await createModal(h);
+  modal.open(MOVIE);
+  h.root.querySelector('.dm-list').click();
+  modal.open(SERIES);
+  resolveToggle(true);
+  await settle();
+  const list = h.root.querySelector('.dm-list');
+  assert.equal(list.getAttribute('aria-pressed'), 'false', 'Dune being added must not mark Wentworth as listed');
+  assert.equal(list.textContent, '+');
+});
+
+test('meta patch keeps the portal IMDb rating when TMDB has no vote average', async () => {
+  const h = makeHarness({ fetchMeta: async () => ({ ...MOVIE_META, voteAverage: null }) });
+  const modal = await createModal(h);
+  modal.open({ ...MOVIE, rating_imdb: '8.1' });
+  await settle();
+  assert.deepEqual(
+    h.root.querySelectorAll('.dm-meta .dm-meta-item').map((el) => el.textContent),
+    ['2021', '2h 35m', '⭐ 8.1', 'PG-13']
+  );
+});
+
+test('More Like This posters sit in a 2:3 box (.dm-similar-poster) and the trailer iframe joins the focus trap', async () => {
+  const h = makeHarness({ fetchMeta: async () => MOVIE_META });
+  const modal = await createModal(h);
+  modal.open(MOVIE);
+  await settle();
+  const card = h.root.querySelector('.dm-similar-card');
+  const box = card.querySelector('.dm-similar-poster');
+  assert.ok(box, 'poster wrapper box exists');
+  assert.equal(box.parentNode, card);
+  assert.equal(box.querySelector('img').src, '/api/image?url=%2Fs%2Farrival.jpg');
+  assert.deepEqual(card.children.map((c) => c.className), ['dm-similar-poster', 'dm-similar-title', 'dm-similar-meta']);
+
+  h.root.querySelector('.dm-trailer').click();
+  const iframe = h.root.querySelector('.dm-trailer-frame iframe');
+  iframe.focus();
+  const tab = makeEvent('keydown', { key: 'Tab', shiftKey: false, target: iframe });
+  h.doc.dispatchEvent(tab);
+  assert.equal(tab.defaultPrevented, true);
+  assert.equal(h.doc.activeElement, h.root.querySelector('.dm-close'), 'Tab on the trailer iframe wraps to the first control');
+});
+
 test('meta.kind === "series" without a category hint still loads seasons; "not a series" falls back to movie quietly', async () => {
   const h = makeHarness({ fetchMeta: async () => SERIES_META, fetchSeasons: async () => [{ id: 's1', season_number: 1 }], fetchEpisodes: async () => [] });
   const modal = await createModal(h);

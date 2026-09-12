@@ -205,6 +205,44 @@ export function pickNextUpEpisode(input) {
 }
 
 /**
+ * True when the season has episodes and every one of them has a completed
+ * entry (≥ 90 %). The modal uses this to advance next-up into the following
+ * season ("Play S2:E1") once S1 is finished.
+ */
+export function isSeasonComplete(episodes, progressMap, season) {
+  const list = Array.isArray(episodes) ? episodes : [];
+  if (list.length === 0) return false;
+  return list.every((episode) => isComplete(progressFor(progressMap, season, episode)));
+}
+
+/** The lowest-numbered season after `season`, or null when it is the last one. */
+export function nextSeasonAfter(seasons, season) {
+  const current = seasonNumberOf(season);
+  if (Number.isNaN(current)) return null;
+  const list = Array.isArray(seasons) ? seasons.slice().sort(bySeasonNumber) : [];
+  return list.find((candidate) => seasonNumberOf(candidate) > current) || null;
+}
+
+/**
+ * Episode progress keyed by episode id. Storage returns this shape already;
+ * list rows ({ episodeId, position, duration, timestamp, season_number, … })
+ * are folded into a map. Entries are kept whole so timestamp / season_number
+ * survive for pickNextUpSeason and pickNextUpEpisode.
+ */
+export function normalizeProgressMap(progress) {
+  if (!progress || typeof progress !== 'object') return {};
+  if (!Array.isArray(progress)) return progress;
+  const out = {};
+  progress.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const id = entry.episodeId != null ? entry.episodeId : entry.id;
+    if (id == null || id === '') return;
+    out[String(id)] = entry;
+  });
+  return out;
+}
+
+/**
  * Season to show first: the one holding the most recent progress entry
  * (entries carry season_number), else the lowest-numbered season.
  */
@@ -285,6 +323,9 @@ export default {
   formatTimeLeft,
   pickNextUpEpisode,
   pickNextUpSeason,
+  isSeasonComplete,
+  nextSeasonAfter,
+  normalizeProgressMap,
   playButtonLabel,
   mergeEpisodeMeta,
   episodeDisplayName

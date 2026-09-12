@@ -128,6 +128,40 @@ test('pickNextUpSeason follows the most recent progress entry, else the first se
   assert.equal(pickNextUpSeason(null, null), null);
 });
 
+test('isSeasonComplete / nextSeasonAfter drive cross-season next-up', async () => {
+  const { isSeasonComplete, nextSeasonAfter } = await load();
+  const season1 = { id: 's1', season_number: 1 };
+  const seasons = [{ id: 's3', season_number: 3 }, season1, { id: 's2', season_number: 2 }];
+  const episodes = [{ id: 'e1', number: 1 }, { id: 'e2', number: 2 }];
+  const done = { position: 2900, duration: 3000 };
+  assert.equal(isSeasonComplete(episodes, { e1: done, e2: done }, season1), true);
+  assert.equal(isSeasonComplete(episodes, { e1: done, e2: { position: 600, duration: 3000 } }, season1), false, 'in progress');
+  assert.equal(isSeasonComplete(episodes, { e1: done }, season1), false, 'unwatched');
+  assert.equal(isSeasonComplete([], { e1: done }, season1), false, 'no episodes is not complete');
+  assert.equal(isSeasonComplete(null, null, season1), false);
+  // "season:episode" keys count too.
+  assert.equal(isSeasonComplete(episodes, { '1:1': done, '1:2': done }, season1), true);
+
+  assert.equal(nextSeasonAfter(seasons, season1).id, 's2');
+  assert.equal(nextSeasonAfter(seasons, { season_number: '2' }).id, 's3');
+  assert.equal(nextSeasonAfter(seasons, { season_number: 3 }), null);
+  assert.equal(nextSeasonAfter(seasons, {}), null);
+  assert.equal(nextSeasonAfter(null, season1), null);
+});
+
+test('normalizeProgressMap keeps timestamp/season fields and folds list rows into an id map', async () => {
+  const { normalizeProgressMap } = await load();
+  const map = { e1: { position: 10, duration: 100, timestamp: 5, season_number: 2, episode_number: 3 } };
+  assert.equal(normalizeProgressMap(map), map, 'object maps pass through untouched');
+  assert.deepEqual(normalizeProgressMap([
+    { episodeId: 'e1', position: 10, duration: 100, timestamp: 5, season_number: 2, episode_number: 3 },
+    null,
+    { position: 1, duration: 2 }
+  ]), { e1: { episodeId: 'e1', position: 10, duration: 100, timestamp: 5, season_number: 2, episode_number: 3 } });
+  assert.deepEqual(normalizeProgressMap(null), {});
+  assert.deepEqual(normalizeProgressMap('nope'), {});
+});
+
 test('playButtonLabel covers movie and series states', async () => {
   const { playButtonLabel } = await load();
   assert.equal(playButtonLabel({ kind: 'movie', progress: null }), 'Play');

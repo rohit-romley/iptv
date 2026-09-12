@@ -86,7 +86,11 @@ body.dm-open {
     transition: background var(--transition-fast), transform var(--transition-fast);
 }
 
-.dm-close:hover,
+.dm-close:hover {
+    background: #2a2a2a;
+    transform: scale(1.08);
+}
+
 .dm-close:focus-visible {
     background: #2a2a2a;
     transform: scale(1.08);
@@ -155,6 +159,7 @@ body.dm-open {
 
 .dm-title {
     margin: 0 0 20px;
+    font-size: 2.5rem; /* fallback for Chrome 56 (no clamp) */
     font-size: clamp(1.75rem, 4vw, 3rem);
     font-weight: 900;
     line-height: 1.05;
@@ -164,38 +169,44 @@ body.dm-open {
     max-width: 80%;
 }
 
+/* Spacing via margins rather than flex `gap` (unsupported on Chrome 56). */
 .dm-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
     flex-wrap: wrap;
 }
 
-/* White pill Play like the hero's Play button. */
+.dm-actions > * + * {
+    margin-left: 10px;
+}
+
+/* White pill Play — same metrics as .hero-play-btn in components.css. */
 .dm-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
     min-width: 120px;
-    padding: 0.7rem 1.75rem;
+    padding: 0.875rem 2rem;
     border: none;
     border-radius: 4px;
     background: var(--text);
     color: var(--netflix-black);
     font-family: inherit;
-    font-size: 1.05rem;
-    font-weight: 700;
-    letter-spacing: 0.01em;
+    font-size: 1rem;
+    font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
     transition: background var(--transition-fast), transform var(--transition-fast);
 }
 
-.dm-btn:hover,
+.dm-btn:hover {
+    background: rgba(255, 255, 255, 0.75);
+    transform: scale(1.05);
+}
+
 .dm-btn:focus-visible {
-    background: rgba(255, 255, 255, 0.78);
-    transform: scale(1.04);
+    background: rgba(255, 255, 255, 0.75);
+    transform: scale(1.05);
 }
 
 .dm-btn:disabled,
@@ -224,7 +235,12 @@ body.dm-open {
     transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
 }
 
-.dm-icon-btn:hover,
+.dm-icon-btn:hover {
+    border-color: var(--text);
+    background: rgba(42, 42, 42, 0.9);
+    transform: scale(1.08);
+}
+
 .dm-icon-btn:focus-visible {
     border-color: var(--text);
     background: rgba(42, 42, 42, 0.9);
@@ -258,6 +274,7 @@ body.dm-open {
 .dm-body {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-gap: 32px;
     gap: 32px;
     padding: 8px 48px 24px;
 }
@@ -266,15 +283,20 @@ body.dm-open {
     min-width: 0;
 }
 
+/* Margins instead of flex `gap` so the year · runtime · rating line keeps its
+   spacing on Chrome 56. */
 .dm-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
-    margin-bottom: 10px;
+    margin-bottom: 2px;
     font-size: 0.95rem;
     font-weight: 600;
     color: var(--text-dim);
+}
+
+.dm-meta > * {
+    margin: 0 12px 8px 0;
 }
 
 .dm-meta-item {
@@ -338,7 +360,6 @@ body.dm-open {
 .dm-progress {
     display: flex;
     align-items: center;
-    gap: 12px;
     margin-top: 18px;
     font-size: 0.85rem;
     color: var(--text-dim);
@@ -365,6 +386,7 @@ body.dm-open {
 }
 
 .dm-progress-left {
+    margin-left: 12px;
     white-space: nowrap;
 }
 
@@ -458,6 +480,7 @@ body.dm-open {
 .dm-episode {
     display: grid;
     grid-template-columns: 48px 168px minmax(0, 1fr);
+    grid-gap: 16px; /* Chrome 56 spelling */
     gap: 16px;
     align-items: center;
     padding: 16px 12px;
@@ -467,7 +490,12 @@ body.dm-open {
     transition: background var(--transition-fast);
 }
 
-.dm-episode:hover,
+/* Kept as separate rules so the spec'd #333 row hover survives on Chrome 56,
+   which drops any selector list containing :focus-visible. */
+.dm-episode:hover {
+    background: #333;
+}
+
 .dm-episode:focus-visible {
     background: #333;
     outline: none;
@@ -524,7 +552,10 @@ body.dm-open {
     transition: opacity var(--transition-fast);
 }
 
-.dm-episode:hover .dm-ep-play,
+.dm-episode:hover .dm-ep-play {
+    opacity: 1;
+}
+
 .dm-episode:focus-visible .dm-ep-play {
     opacity: 1;
 }
@@ -606,6 +637,7 @@ body.dm-open {
 .dm-similar-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-gap: 16px;
     gap: 16px;
 }
 
@@ -624,29 +656,51 @@ body.dm-open {
     transition: transform var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.dm-similar-card:hover,
+/* Separate hover / focus-visible rules: a selector list with :focus-visible
+   would be dropped whole on Chrome 56. */
+.dm-similar-card:hover {
+    transform: scale(1.04);
+    box-shadow: var(--shadow-lg);
+}
+
 .dm-similar-card:focus-visible {
     transform: scale(1.04);
     box-shadow: var(--shadow-lg);
     outline: none;
 }
 
-.dm-similar-card img {
-    display: block;
+/* 2:3 poster box. The padding-bottom fallback lives on this wrapper (padding
+   on the <img> itself would not paint the image); the img fills it, like the
+   hero and episode stills. */
+.dm-similar-poster {
+    position: relative;
     width: 100%;
-    /* 2:3 poster with padding fallback (aspect-ratio missing on Chrome 56). */
     height: 0;
     padding-bottom: 150%;
-    object-fit: cover;
     background: var(--bg-dark);
+    overflow: hidden;
 }
 
 @supports (aspect-ratio: 2 / 3) {
-    .dm-similar-card img {
+    .dm-similar-poster {
         height: auto;
         padding-bottom: 0;
         aspect-ratio: 2 / 3;
     }
+}
+
+.dm-similar-poster img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.dm-similar-poster.is-empty img {
+    display: none;
 }
 
 .dm-similar-title,
@@ -737,11 +791,13 @@ body.dm-open {
 
     .dm-body {
         grid-template-columns: minmax(0, 1fr);
+        grid-gap: 16px;
         gap: 16px;
     }
 
     .dm-episode {
         grid-template-columns: 32px 120px minmax(0, 1fr);
+        grid-gap: 10px;
         gap: 10px;
         padding: 12px 6px;
     }
@@ -757,6 +813,7 @@ body.dm-open {
 
     .dm-similar-grid {
         grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+        grid-gap: 10px;
         gap: 10px;
     }
 
