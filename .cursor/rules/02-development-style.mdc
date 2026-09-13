@@ -1,0 +1,26 @@
+---
+alwaysApply: true
+---
+# Development Style
+
+## Surgical scope
+- Change what the request needs. Anything else you notice (dead root scripts, `src/main.js` size, serial category fetches) is a suggestion in the handover, not an edit.
+- Match the indentation and module system of the file you are in (`AGENTS.md` → Development Conventions). Do not reformat, rename, or reorder untouched code.
+- When adding a field to a tile / item object, search for every hand-built literal that constructs it (`contentCardHtml`, `catalogRowToVodItem`, remote payload sanitisers); there is no compiler to catch the miss.
+
+## Tests first for logic that can be wrong
+- Non-trivial logic (cache keys, TTLs, matching, filtering, state machines, parsers) gets a failing `node:test` case before the implementation. Wiring, copy, and CSS do not — they get a browser check.
+- Pure logic goes in `src/utils/` (ESM) or `services/` (CJS) so it can be tested without a DOM or a portal. Anything shared by both sides ships as a CJS + ESM pair with a mirror test.
+
+## Reuse hierarchy
+existing repo code → established library already in `package.json` → reference implementation → custom. Before writing a helper, search `src/utils/` and `services/` for one with the same job (title cleaning, watch thresholds, adult/CAM checks, display titles already exist).
+
+## Dependencies
+Follow `AGENTS.md` → Dependencies. In practice: a new npm package needs a one-line justification in the handover, a check that it works in the `chrome 56` legacy build if imported from `src/`, and a look at the chunk sizes printed by `npm run build`. Native modules need an Electron rebuild story.
+
+## Ask once, then act
+- One question with a recommendation when readings diverge or the change is architectural (new table, new public route, new dependency, security boundary, removed feature).
+- Do everything that does not depend on the answer first; put the question at the end of the turn with the progress.
+
+## Zero breaking changes to the portal contract
+- Never change the TVIP headers, the `JsHttpRequest=1-xml` parameter, the request spacing, or the file-list VOD workaround without a reproduced reason and an update to `memory-bank/key-patterns.md`.

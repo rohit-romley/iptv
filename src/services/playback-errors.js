@@ -12,6 +12,8 @@ export const PLAYBACK_ERROR_CODES = {
   FALLBACK_EXHAUSTED: 'FALLBACK_EXHAUSTED',
   /** The first manifest never parsed within VideoPlayer.manifestTimeoutMs. */
   MANIFEST_TIMEOUT: 'MANIFEST_TIMEOUT',
+  /** A manifest wait was cancelled because a newer loadSource replaced the session. */
+  LOAD_SUPERSEDED: 'LOAD_SUPERSEDED',
   UNSUPPORTED_PLAYBACK: 'UNSUPPORTED_PLAYBACK'
 };
 

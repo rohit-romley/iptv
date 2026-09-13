@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const {
   fetchManifestWithRetry,
+  fetchWithTimeout,
   streamBaseOf,
   DEFAULT_UPSTREAM_TIMEOUT_MS,
   isAuthRejectionStatus
@@ -225,6 +226,46 @@ test('buildUrl failures (e.g. PIN_REQUIRED) propagate untouched without any fetc
   });
   await assert.rejects(() => h.run(), { code: 'PIN_REQUIRED' });
   assert.equal(h.calls.length, 0);
+});
+
+test('buildUrl throw on attempt 1 is not retried (no invalidate, buildUrl once)', async () => {
+  let buildUrlCalls = 0;
+  const h = harness([200], {
+    buildUrl: async () => {
+      buildUrlCalls += 1;
+      const err = new Error('portal error');
+      err.code = 'PIN_REQUIRED';
+      throw err;
+    }
+  });
+  await assert.rejects(() => h.run(), { code: 'PIN_REQUIRED' });
+  assert.equal(buildUrlCalls, 1, 'buildUrl must not be invoked again after a portal/build failure');
+  assert.equal(h.invalidations(), 0);
+  assert.equal(h.calls.length, 0);
+});
+
+test('fetchImpl AbortError (node-fetch v2 shape) is normalized to UPSTREAM_TIMEOUT', async () => {
+  const abortErr = Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' });
+  const h = harness([abortErr, abortErr]);
+  await assert.rejects(() => h.run(), (err) => {
+    assert.equal(err.name, 'AbortError');
+    assert.equal(err.code, 'UPSTREAM_TIMEOUT');
+    return true;
+  });
+  assert.equal(h.calls.length, 2);
+});
+
+test('fetchWithTimeout: fetch AbortError without code becomes UPSTREAM_TIMEOUT', async () => {
+  const abortErr = Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' });
+  const fetchImpl = () => Promise.reject(abortErr);
+  await assert.rejects(
+    () => fetchWithTimeout(fetchImpl, 'http://cdn/x.m3u8', {}, 50),
+    (err) => {
+      assert.equal(err.name, 'AbortError');
+      assert.equal(err.code, 'UPSTREAM_TIMEOUT');
+      return true;
+    }
+  );
 });
 
 test('streamBaseOf derives the rewrite base from the final URL (query stripped, dir kept)', () => {

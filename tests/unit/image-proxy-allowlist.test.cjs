@@ -10,10 +10,12 @@ const {
 
 const PORTAL = 'tv.example.net';
 
-test('same-domain rule is preserved (exact host and subdomain containment)', () => {
+test('same-domain rule is preserved (exact host and portal subdomain suffix)', () => {
   assert.equal(isAllowedImageHost('tv.example.net', PORTAL), true);
   assert.equal(isAllowedImageHost('cdn.tv.example.net', PORTAL), true);
   assert.equal(isAllowedImageHost('TV.EXAMPLE.NET', PORTAL), true);
+  assert.equal(isAllowedImageHost('xtv.example.net', PORTAL), false);
+  assert.equal(isAllowedImageHost('tv.example.net.evil.com', PORTAL), false);
 });
 
 test('TMDB and YouTube thumbnail hosts are allowed by exact hostname', () => {

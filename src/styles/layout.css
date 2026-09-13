@@ -71,6 +71,14 @@
     transform: scale(1.1);
 }
 
+/* Wave 3 swaps the emoji for an SVG; size the glyph to the 36px hit target. */
+#search-toggle-btn svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+    fill: currentColor;
+}
+
 .top-nav-right {
     display: flex;
     align-items: center;
@@ -98,7 +106,7 @@
 .top-nav-tab {
     background: none;
     border: none;
-    color: var(--text-dim);
+    color: #e5e5e5;
     font-size: 0.875rem;
     font-weight: 400;
     cursor: pointer;
@@ -111,23 +119,12 @@
 }
 
 .top-nav-tab:hover {
-    color: var(--text);
+    color: #fff;
 }
 
 .top-nav-tab.active {
-    color: var(--text);
+    color: #fff;
     font-weight: 500;
-}
-
-.top-nav-tab.active::after {
-    content: '';
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: var(--netflix-red);
-    border-radius: 1px;
 }
 
 /* Main Layout - Full Width Netflix Style */
@@ -335,11 +332,17 @@
     font-size: clamp(1rem, 1.4vw, 1.5rem);
     font-weight: 600;
     margin-bottom: 0.75rem;
-    color: var(--text);
+    color: #e5e5e5;
     letter-spacing: -0.01em;
     font-family: 'Inter', sans-serif;
     padding-left: 0;
     animation: fadeIn 0.5s ease;
+    transition: color var(--transition-fast);
+}
+
+.content-row-title:hover,
+.content-row-title:focus-within {
+    color: #fff;
 }
 
 .content-rows.catalog-ready .content-row-title {
@@ -351,19 +354,29 @@
     flex-shrink: 0;
 }
 
+.see-all-btn,
 .content-row-title .see-all-btn {
     margin-left: auto;
     background: none;
     border: none;
-    color: var(--text-dim);
+    color: #fff;
+    opacity: 0.7;
     font-size: 0.875rem;
     font-weight: 600;
     cursor: pointer;
     padding: 0.25rem 0.5rem;
+    transition: opacity var(--transition-fast), color var(--transition-fast);
 }
 
-.content-row-title .see-all-btn:hover {
-    color: var(--text);
+.see-all-btn::after,
+.content-row-title .see-all-btn::after {
+    content: ' >';
+}
+
+.content-row-title:hover .see-all-btn,
+.content-row-title:focus-within .see-all-btn {
+    opacity: 1;
+    color: #fff;
 }
 
 /* See all grid: Back sits inline before the category title (F2). */

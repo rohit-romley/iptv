@@ -74,10 +74,23 @@ export function heroMetaText(content, ratingData = null, { providerBadge = () =>
   return parts.join(' | ') || 'Movie';
 }
 
+/** TMDB logo from /meta (`logo`, `logoUrl`, or `logo_path`); empty when absent. */
+export function heroLogoUrl(meta) {
+  const raw = meta && (meta.logo || meta.logoUrl || meta.logo_path);
+  return raw ? String(raw) : '';
+}
+
+/** When false, hide the Welcome hero placeholder; true when a real title is shown. */
+export function heroPlaceholderVisible(hasTitle) {
+  return Boolean(hasTitle);
+}
+
 export default {
   isCurrentHeroRender,
   createHeroRenderGuard,
   heroGenreLine,
   heroDescriptionText,
-  heroMetaText
+  heroMetaText,
+  heroLogoUrl,
+  heroPlaceholderVisible
 };

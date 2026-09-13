@@ -72,6 +72,13 @@ test('displayTitle accepts a string or an item (name, then title)', async () => 
   assert.equal(displayTitle(null), '');
 });
 
+test('parseDisplayTitle: HDR is a recognised quality (I5)', async () => {
+  const { parseDisplayTitle } = await import('../../src/utils/display-title.js');
+  assert.equal(parseDisplayTitle('Reacher (Hindi) - HINDI | DUBBED SERIES').title, 'Reacher');
+  assert.equal(parseDisplayTitle('Dune (HDR)').quality, 'HDR');
+  assert.equal(parseDisplayTitle('Dune (HDR)').title, 'Dune');
+});
+
 test('titleChipsHtml renders quality then language, empty when nothing', async () => {
   const { parseDisplayTitle, titleChipsHtml } = await import('../../src/utils/display-title.js');
   assert.equal(

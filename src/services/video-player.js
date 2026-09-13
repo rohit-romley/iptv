@@ -314,17 +314,26 @@ class VideoPlayer {
       });
     } catch (error) {
       timer.end({ error: true });
-      logger.video.error('Failed to load video source', {
-        url: sourceUrl,
-        code: error?.code || null,
-        error: {
-          message: error.message,
-          stack: error.stack
-        }
-      });
+      const superseded = error?.code === PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED;
+      if (superseded) {
+        logger.video.debug('Video source load superseded by a newer session', {
+          url: sourceUrl,
+          code: error.code
+        });
+      } else {
+        logger.video.error('Failed to load video source', {
+          url: sourceUrl,
+          code: error?.code || null,
+          error: {
+            message: error.message,
+            stack: error.stack
+          }
+        });
+      }
       // The token-cap path already rendered its own pill (with a Retry
-      // button); a generic message must not paint over it.
-      if (!this.tokenRefreshCapExceeded) {
+      // button); a generic message must not paint over it. Superseded loads
+      // must not toast — the user already moved on.
+      if (!this.tokenRefreshCapExceeded && !superseded) {
         this.showPlayerError(this.formatStreamErrorMessage(sourceUrl, error));
       }
       throw error;
@@ -433,8 +442,9 @@ class VideoPlayer {
    * on: a non-403 fatal error, a 403 once the refresh cap has tripped, a
    * failed refresh (see failPendingManifestWait), or `manifestTimeoutMs`
    * elapsing (PlaybackError MANIFEST_TIMEOUT). A wait whose session is torn
-   * down by a newer loadSource() is cancelled silently and never settles, so
-   * a superseded play never surfaces a late error toast.
+   * down by a newer loadSource() rejects with LOAD_SUPERSEDED so the
+   * superseded caller can finish (e.g. unlock position persist) without
+   * surfacing an error pill or a late MANIFEST_TIMEOUT toast.
    *
    * @param {import('hls.js').default} hlsInstance - the session to listen on
    * @returns {Promise<void>}
@@ -465,6 +475,10 @@ class VideoPlayer {
         if (settled) return;
         detach();
         logger.video.debug('Manifest wait cancelled: session replaced', { source: this.currentSource });
+        reject(new PlaybackError('Manifest wait cancelled: session replaced', {
+          code: PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED,
+          mode: PLAYBACK_MODES.FAILED
+        }));
       };
 
       const onManifestParsed = () => {
@@ -522,11 +536,9 @@ class VideoPlayer {
   }
 
   /**
-   * Silently drop the first-manifest wait of `hlsInstance` (its timer and
-   * listeners). The promise is left pending on purpose: the caller that
-   * awaited it has been superseded by a newer loadSource(), and neither a
-   * resolve (would start the old title's chrome) nor a reject (would toast
-   * an error for a title the user already left) is right.
+   * Cancel the first-manifest wait of `hlsInstance` (timer and listeners) and
+   * reject it with LOAD_SUPERSEDED so a superseded loadSource() settles
+   * without showing an error pill.
    * @param {import('hls.js').default} hlsInstance
    */
   cancelPendingManifestWait(hlsInstance) {

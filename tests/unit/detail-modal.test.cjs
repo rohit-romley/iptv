@@ -144,7 +144,7 @@ class FakeElement {
   click() { this.dispatchEvent(makeEvent('click')); }
   focus() { this.ownerDocument.activeElement = this; }
   blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
-  scrollIntoView() { this.scrollIntoViewCalls += 1; }
+  scrollIntoView(options) { this.scrollIntoViewCalls += 1; this.scrollIntoViewOpts = options; }
 }
 
 function makeEvent(type, extra = {}) {
@@ -1048,6 +1048,87 @@ test('race safety: a late fetchMeta result is ignored after close() or a newer o
   assert.equal(h.root.querySelector('#dm-title').textContent, 'Wentworth');
   assert.deepEqual(h.root.querySelectorAll('.dm-genre'), [], 'stale movie genres never applied to the series');
   assert.equal(h.root.querySelector('.dm-trailer').hidden, true);
+});
+
+test('I5: heading and similar titles strip category tails via parseDisplayTitle', async () => {
+  const item = { ...MOVIE, name: 'Reacher (Hindi) - HINDI | DUBBED SERIES' };
+  const h = makeHarness({
+    fetchMeta: async () => ({
+      ...MOVIE_META,
+      title: 'Reacher',
+      similar: [{
+        id: '301', name: 'Arrival (English) - ENGLISH | LATEST MOVIES',
+        screenshot_uri: '/s/arrival.jpg', year: '2016', kind: 'movie'
+      }]
+    })
+  });
+  const modal = await createModal(h);
+  modal.open(item);
+  assert.equal(h.root.querySelector('#dm-title').textContent, 'Reacher');
+  await settle();
+  assert.equal(h.root.querySelector('.dm-similar-title').textContent, 'Arrival');
+});
+
+test('I5: a long overview shows More, which expands to Less and back', async () => {
+  const long = 'Paul Atreides arrives on Arrakis and must survive the political trap set around spice, betrayal, and the desert. '.repeat(3).trim();
+  const h = makeHarness();
+  const modal = await createModal(h);
+  modal.open({ ...MOVIE, description: long });
+  const overview = h.root.querySelector('.dm-overview');
+  const more = h.root.querySelector('.dm-overview-more');
+  assert.ok(more, 'More button exists');
+  assert.equal(more.hidden, false);
+  assert.equal(more.textContent, 'More');
+  assert.equal(overview.textContent, long);
+  assert.equal(overview.classList.contains('is-expanded'), false);
+  more.click();
+  assert.equal(more.textContent, 'Less');
+  assert.equal(overview.classList.contains('is-expanded'), true);
+  more.click();
+  assert.equal(more.textContent, 'More');
+  assert.equal(overview.classList.contains('is-expanded'), false);
+});
+
+test('I5: next-up in-progress episode is .is-current and scrolled into view', async () => {
+  const h = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: async () => [
+      { id: 'e1', number: 1, name: 'Episode 1' },
+      { id: 'e2', number: 2, name: 'Episode 2' }
+    ],
+    getEpisodeProgress: () => ({
+      e2: { position: 900, duration: 3000, timestamp: 2, season_number: 1, episode_number: 2 }
+    })
+  });
+  const modal = await createModal(h);
+  modal.open(SERIES);
+  await settle();
+  const rows = h.root.querySelectorAll('.dm-episode');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].classList.contains('is-current'), false);
+  assert.equal(rows[1].classList.contains('is-current'), true);
+  assert.equal(rows[1].scrollIntoViewCalls, 1);
+  assert.deepEqual(rows[1].scrollIntoViewOpts, { block: 'nearest' });
+});
+
+test('I5: loading episodes renders four .dm-episode.is-skeleton rows', async () => {
+  let resolveEpisodes;
+  const h = makeHarness({
+    isSeriesHint: () => true,
+    fetchSeasons: async () => [{ id: 's1', season_number: 1 }],
+    fetchEpisodes: () => new Promise((resolve) => { resolveEpisodes = resolve; })
+  });
+  const modal = await createModal(h);
+  modal.open(SERIES);
+  await settle();
+  const skeletons = h.root.querySelectorAll('.dm-episode.is-skeleton');
+  assert.equal(skeletons.length, 4);
+  assert.equal(h.root.querySelector('.dm-episodes-empty').hidden, true);
+  resolveEpisodes([{ id: 'e1', number: 1, name: 'Episode 1' }]);
+  await settle();
+  assert.equal(h.root.querySelectorAll('.dm-episode.is-skeleton').length, 0);
+  assert.equal(h.root.querySelectorAll('.dm-episode').length, 1);
 });
 
 test('errors: rejected callbacks keep their sections hidden and open() never throws', async () => {

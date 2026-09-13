@@ -60,6 +60,26 @@ function streamBaseOf(url) {
  * @param {number} timeoutMs
  * @returns {Promise<object>} the fetch Response
  */
+function isAbortLike(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
+
+/**
+ * node-fetch v2 often rejects aborted requests with `{ name: 'AbortError' }` and
+ * no `code`. Routes map only `UPSTREAM_TIMEOUT` to 504.
+ * @param {Error} err
+ * @param {number} timeoutMs
+ * @returns {Error}
+ */
+function normalizeAbortError(err, timeoutMs) {
+  if (!isAbortLike(err)) return err;
+  if (err.code === 'UPSTREAM_TIMEOUT') return err;
+  const normalized = new Error(`upstream timeout after ${timeoutMs} ms`);
+  normalized.name = 'AbortError';
+  normalized.code = 'UPSTREAM_TIMEOUT';
+  return normalized;
+}
+
 function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
   const controller = new AbortController();
   let timer = null;
@@ -72,7 +92,9 @@ function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
       reject(err);
     }, timeoutMs);
   });
-  const request = fetchImpl(url, { ...init, signal: controller.signal });
+  const request = fetchImpl(url, { ...init, signal: controller.signal }).catch((err) => {
+    throw normalizeAbortError(err, timeoutMs);
+  });
   return Promise.race([request, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
   });
@@ -121,40 +143,52 @@ async function fetchManifestWithRetry({
   startRefreshed = false,
   isAuthRejection = isAuthRejectionStatus
 }) {
-  const attempt = async (refresh, refetchFileList) => {
-    const streamUrl = await buildUrl({ refresh, refetchFileList });
+  const fetchStream = async (streamUrl) => {
     const init = { headers, agent: agentFor(streamUrl) };
-    const response = await fetchWithTimeout(fetchImpl, streamUrl, init, timeoutMs);
-    return { streamUrl, response };
+    return fetchWithTimeout(fetchImpl, streamUrl, init, timeoutMs);
   };
 
-  let first;
+  let firstUrl;
+  try {
+    firstUrl = await buildUrl({ refresh: startRefreshed, refetchFileList: false });
+  } catch (err) {
+    throw err;
+  }
+
+  let firstResponse;
   let failure = null;
   try {
-    first = await attempt(startRefreshed, false);
+    firstResponse = await fetchStream(firstUrl);
   } catch (err) {
     failure = err;
   }
 
   if (!failure) {
-    const status = first.response.status;
-    if (first.response.ok || !isAuthRejection(status)) {
-      return { response: first.response, attempts: 1, refreshed: startRefreshed, streamUrl: first.streamUrl };
+    const status = firstResponse.status;
+    if (firstResponse.ok || !isAuthRejection(status)) {
+      return { response: firstResponse, attempts: 1, refreshed: startRefreshed, streamUrl: firstUrl };
     }
   }
 
   // Dead token signature: reject (401/403), timeout, or no response at all.
-  const attempt1Status = failure ? null : first.response.status;
+  const attempt1Status = failure ? null : firstResponse.status;
   const reason = failure ? describeFailure(failure) : String(attempt1Status);
   invalidate();
   log(`${tag} upstream ${reason} → re-minting token and retrying`);
 
-  const second = await attempt(true, attempt1Status === 404);
-  if (!second.response.ok && isAuthRejection(second.response.status)) {
+  let secondUrl;
+  try {
+    secondUrl = await buildUrl({ refresh: true, refetchFileList: false });
+  } catch (err) {
+    throw err;
+  }
+
+  const secondResponse = await fetchStream(secondUrl);
+  if (!secondResponse.ok && isAuthRejection(secondResponse.status)) {
     // Still rejected after a fresh token: do not keep serving this URL.
     invalidate();
   }
-  return { response: second.response, attempts: 2, refreshed: true, streamUrl: second.streamUrl };
+  return { response: secondResponse, attempts: 2, refreshed: true, streamUrl: secondUrl };
 }
 
 module.exports = {

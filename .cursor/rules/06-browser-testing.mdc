@@ -1,0 +1,20 @@
+---
+alwaysApply: true
+---
+# Browser Testing
+
+## Definition of done for UI work
+A change to `src/`, `index.html`, or anything under `src/styles/` is not done until the affected route was opened in a browser and the behaviour was observed (screenshot or described observation in the handover), or the user was given exact click-by-click steps because a browser was unavailable.
+
+## Local stack
+- `npm run dev:local` → UI at `http://localhost:5173`, Express on `:3001` or the next free port (`scripts/dev-local.cjs` reuses a healthy server and kills stale Vite). Do not start a second stack if one is already listening.
+- Routes worth checking by change type: Home `#/home`, browse `#/movies` / `#/series` / `#/category/<id>`, deep link `#/series?title=<id>&play=1`, search `#/search/<q>`, My List `#/my-list`, Live `#/live`; TV receiver `?tv=legacy`, remote `/remote`, TV logs `/tv-debug`; mobile at ≤ 768 px viewport.
+- Live playback consumes the account's single stream token; keep browser checks short and stop playback before running tests that mint tokens.
+
+## Tools
+- Default: the Cursor browser tools (`browser_navigate`, `browser_snapshot`, `browser_take_screenshot`, `browser_cdp`). `document.querySelector('video')` returns the hero video — probe `#video-player-overlay` by id.
+- Puppeteer is a devDependency used by the legacy root scripts (`comprehensive-ui-test.js`, `verify-ui.js`); do not write new Puppeteer scripts for agent checks.
+- Instrument QA runs idempotently (Vite HMR full-reloads when files change) and gate on zero `console.error` / unhandled rejections plus fetch statuses.
+
+## Report
+Include the URL opened, what was clicked, what was seen, and any console or network error, in that order.

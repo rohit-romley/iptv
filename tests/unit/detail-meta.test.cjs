@@ -41,8 +41,10 @@ test('parseTitleTags splits language/quality suffixes from the display title', a
   assert.deepEqual(parseTitleTags('Novak Djokovic: The Wolf in Winter (English)'), {
     title: 'Novak Djokovic: The Wolf in Winter', language: 'English', quality: ''
   });
-  // Non-tag parentheticals are part of the title.
-  assert.deepEqual(parseTitleTags('Dune (2021)'), { title: 'Dune (2021)', language: '', quality: '' });
+  // Years are tags in parseDisplayTitle; the wrapper keeps { title, language, quality }.
+  assert.deepEqual(parseTitleTags('Dune (2021)'), { title: 'Dune', language: '', quality: '' });
+  assert.equal(parseTitleTags('Reacher (Hindi) - HINDI | DUBBED SERIES').title, 'Reacher');
+  assert.deepEqual(parseTitleTags('Dune (HDR)'), { title: 'Dune', language: '', quality: 'HDR' });
   assert.deepEqual(parseTitleTags(''), { title: '', language: '', quality: '' });
   assert.deepEqual(parseTitleTags(null), { title: '', language: '', quality: '' });
 });

@@ -362,6 +362,34 @@ body.dm-open {
     font-size: 1rem;
     line-height: 1.55;
     color: var(--text);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.dm-overview.is-expanded {
+    display: block;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    overflow: visible;
+}
+
+.dm-overview-more {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.dm-overview-more[hidden] {
+    display: none;
 }
 
 .dm-progress {
@@ -506,6 +534,29 @@ body.dm-open {
 .dm-episode:focus-visible {
     background: #333;
     outline: none;
+}
+
+.dm-episode.is-current {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.dm-episode.is-current:hover {
+    background: #333;
+}
+
+.dm-episode.is-current:focus-visible {
+    background: #333;
+}
+
+.dm-episode.is-skeleton {
+    pointer-events: none;
+    cursor: default;
+    min-height: 104px;
+    background: rgba(255, 255, 255, 0.08);
+    background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.12) 50%, rgba(255, 255, 255, 0) 100%);
+    background-size: 200% 100%;
+    animation: dm-shimmer 1.4s ease-in-out infinite;
 }
 
 .dm-ep-num {
@@ -818,7 +869,8 @@ body.dm-open {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .dm-title.is-skeleton {
+    .dm-title.is-skeleton,
+    .dm-episode.is-skeleton {
         animation: none;
     }
 }

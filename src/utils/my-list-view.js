@@ -11,13 +11,16 @@ function isMyListVodItem(item) {
 
 export function buildMyListView(list) {
   const items = (Array.isArray(list) ? list : []).filter(isMyListVodItem);
-  const row = items.length > 0
-    ? { id: 'my-list', title: 'My List', items }
+  const hasItems = items.length > 0;
+  const row = hasItems
+    ? { id: 'my-list', title: 'My List', layout: 'grid', items }
     : null;
 
   return {
+    layout: hasItems ? 'grid' : 'empty',
+    hideHero: true,
     items,
-    statusText: items.length ? `${items.length} in My List` : 'My List is empty',
+    statusText: hasItems ? `${items.length} in My List` : 'My List is empty',
     groups: row ? { mylist: row } : {},
     row
   };

@@ -1,7 +1,7 @@
 /**
  * Host allow-list for the `/api/image` proxy.
  *
- * Same-domain rule (portal host, or a subdomain containing it) is unchanged;
+ * Same-domain rule (portal host, or a subdomain ending with `.portal`) is unchanged;
  * additionally exact third-party hosts for TMDB artwork and YouTube trailer
  * thumbnails are allowed. Those responses are content-addressed on the CDN,
  * so they get a long immutable Cache-Control.
@@ -33,7 +33,7 @@ function isAllowedImageHost(hostname, portalHostname) {
   if (isExternalImageHost(host)) return true;
   const portal = normalizeHost(portalHostname);
   if (!portal) return false;
-  return host === portal || host.includes(portal);
+  return host === portal || host.endsWith('.' + portal);
 }
 
 module.exports = {

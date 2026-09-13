@@ -28,6 +28,17 @@
 | `OPENROUTER_API_KEY` | (none) | OpenRouter API key for free-model rec rerank |
 | `OPENROUTER_HTTP_REFERER` | `http://localhost:5173` | Optional OpenRouter HTTP-Referer header |
 | `OPENROUTER_APP_TITLE` | `IPTV Web Player` | Optional OpenRouter X-Title header |
+| `VOD_UPSTREAM_TIMEOUT_MS` | `8000` | Per-attempt upstream manifest timeout for `/vod/:id` and `/vod-native/:id.m3u8` (`services/vod-manifest-fetch.js`). A stale token makes the CDN stall ≈ 30 s before 403/404; a fresh one answers in ≈ 0.1 s, so a timeout is treated as "dead token" and retried once with a fresh token in-request |
+| `VOD_WARM_CACHE` | `true` | Set to `false` to disable the VOD list-cache warmer (`services/vod-warm.js`: force-refreshes Most Watched + page 1 of every browsable category every 240 s so browse requests are `X-Cache: HIT`) |
+| `SUBTITLE_DEFAULT_LANGUAGE` | `en` | Default subtitle language; mapped into `CONFIG.subtitleDefaultLanguage` by `configure()` (Electron `config.json` path) |
+| `DB_DIR` | `db/` next to `server.js` | Directory for the SQLite files (`services/db-path.js`); Electron sets it under the user-data folder; a path inside `app.asar` is redirected to the per-user data dir |
+| `MPV_PATH` | (auto-discover) | Electron only: explicit mpv executable for native playback (`electron/native-playback.js`) |
+| `VITE_API_TARGET` | `http://localhost:3000` | Dev only: Vite proxy target for `/api`, `/stream`, `/vod`, playlists, `/health` (`vite.config.js`); `npm run dev:local` sets it to the Express port it picked |
+| `VITE_PORT` | `5173` | Dev only: port `scripts/dev-local.cjs` binds Vite to |
+
+Tests that load `server.js` (`tests/integration/`) must run with `CATALOG_SYNC_ON_START=false VOD_WARM_CACHE=false`; otherwise the server syncs the live portal and its timers keep the test process alive.
+
+`TMDB_API_KEY` / `TMDB_READ_TOKEN` also power the Netflix-style title metadata (`GET /api/vod/:id/meta`, hero backdrops, episode stills, More Like This, trailers) cached in `db/meta.db`. Without them the detail modal falls back to portal fields only.
 
 ## Runtime Configuration (server.js CONFIG object)
 
@@ -122,8 +133,6 @@ Then open **http://localhost:5173**.
 # 2. Install dependencies
 npm install
 ```
-
-**Local run (2026-09-09):** Electron on `:3000`. Current Express on `0.0.0.0:3001` (`/health` and `/api/vod/categories` 200). Vite on `http://localhost:5173/` via `npm run dev:local`.
 
 ## Production Deployment (Render.com)
 

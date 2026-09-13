@@ -72,10 +72,6 @@
         padding-left: 0;
     }
 
-    .top-nav-tab.active::after {
-        bottom: 0;
-    }
-
     .main {
         padding-top: var(--mobile-nav-height);
     }
@@ -113,6 +109,11 @@
                 transparent 0%,
                 rgba(0, 0, 0, 0.35) 60%,
                 rgba(0, 0, 0, 0.75) 100%);
+        bottom: auto;
+        height: var(--mobile-hero-media-height);
+    }
+
+    .hero-banner::before {
         bottom: auto;
         height: var(--mobile-hero-media-height);
     }
@@ -159,9 +160,11 @@
     .content-card {
         width: 150px;
     }
-    
-    .content-card:hover {
-        transform: scale(1.1);
+
+    @media (hover: hover) and (pointer: fine) {
+        .content-card:hover {
+            transform: scale(1.1);
+        }
     }
 
     /* No pull-up over the hero on phones: rows start right after the hero. */
@@ -280,6 +283,22 @@
     .content-grid-items {
         grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
         gap: 0.75rem;
+    }
+}
+
+@media (hover: none) {
+    .content-card:hover,
+    .content-card.is-season:hover,
+    .content-card.is-episode:hover {
+        transform: none;
+    }
+
+    .content-card-preview,
+    .content-card:hover .content-card-preview {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: none;
     }
 }
 

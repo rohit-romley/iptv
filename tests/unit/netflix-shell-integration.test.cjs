@@ -71,6 +71,7 @@ test('F2-1 player chrome is created once with the transport DOM and app callback
   assert.match(setup, /onTogglePlay: \(\) => this\.toggleOverlayPlayback\(\)/);
   assert.match(setup, /onToggleFullscreen: \(\) => this\.toggleVideoFullscreen\(\)/);
   assert.match(setup, /onNextEpisode: \(\) => this\.playNextEpisode\(\)/);
+  assert.match(setup, /onSeekBy: \(delta\) => this\.seekOverlayBy\(delta\)/);
   assert.match(setup, /formatTime: formatPlaybackTime/);
   // The module owns double-click → fullscreen; main.js must not double-bind it.
   assert.doesNotMatch(setup, /addEventListener\('dblclick'/);
@@ -340,7 +341,7 @@ test('F2-7 ArrowUp/ArrowDown/Enter drive a flat focus index across the result gr
 test('F2-7 search sits under the detail sheet and the player (z-index)', () => {
   const css = read(VIDEO_CSS);
   const overlay = css.slice(css.indexOf('.search-overlay {'));
-  assert.match(overlay.slice(0, overlay.indexOf('}')), /z-index: 1300;/);
+  assert.match(overlay.slice(0, overlay.indexOf('}')), /z-index: 900;/);
 });
 
 // ---------------------------------------------------------------------------

@@ -130,6 +130,24 @@ export function resolveKeyboardShortcut(event, ui = {}) {
     };
   }
 
+  if (ui.playerOpen && !modified) {
+    if (key === '?') {
+      return { type: 'toggle-help', preventDefault: true };
+    }
+
+    if (!ui.isLive) {
+      if (key === 'n' || key === 'N') {
+        return { type: 'next-episode', preventDefault: true };
+      }
+
+      const digit = key.length === 1 && key >= '0' && key <= '9';
+      if (digit) {
+        const percent = key === '0' ? 0 : Number(key) * 10;
+        return { type: 'seek-percent', percent, preventDefault: true };
+      }
+    }
+  }
+
   return none();
 }
 

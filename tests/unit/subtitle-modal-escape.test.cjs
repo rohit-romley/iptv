@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const MAIN_JS_PATH = path.resolve(__dirname, '../../src/main.js');
+const SUBTITLE_MANAGER_PATH = path.resolve(__dirname, '../../src/services/subtitle-manager.js');
+const VIDEO_CSS_PATH = path.resolve(__dirname, '../../src/styles/video.css');
 
 function extractMethod(source, methodName) {
   const start = source.indexOf('\n  ' + methodName + '(');
@@ -45,4 +47,42 @@ test('Closing the player also closes the subtitle modal so it never strands', ()
   const close = extractMethod(source, 'closeVideoOverlay');
   assert.ok(close, 'closeVideoOverlay must exist');
   assert.match(close, /closeSubtitleModal\s*\(\s*\)/, 'player teardown must close the subtitle modal');
+});
+
+test('Subtitle manager persists appearance and applies cue CSS variables', () => {
+  const source = fs.readFileSync(SUBTITLE_MANAGER_PATH, 'utf8');
+  assert.match(source, /iptv_subtitle_size/);
+  assert.match(source, /iptv_subtitle_bg/);
+  assert.match(source, /--cue-size/);
+  assert.match(source, /--cue-bg/);
+  assert.match(source, /subtitleSize|subtitle-size/i);
+  assert.match(source, /subtitleBg|subtitle-bg/i);
+});
+
+test('Subtitle search results escape release names in innerHTML', () => {
+  const source = fs.readFileSync(SUBTITLE_MANAGER_PATH, 'utf8');
+  assert.match(source, /escapeHtml/);
+  const display = extractMethod(source, 'displayResults');
+  assert.ok(display, 'displayResults must exist');
+  assert.match(display, /escapeHtml\s*\(\s*result\.release/);
+  const loading = extractMethod(source, 'showLoading');
+  assert.ok(loading, 'showLoading must exist');
+  assert.match(loading, /escapeHtml\s*\(\s*message\s*\)/);
+  const error = extractMethod(source, 'showError');
+  assert.ok(error, 'showError must exist');
+  assert.match(error, /escapeHtml\s*\(\s*message\s*\)/);
+});
+
+test('video.css styles cues and keeps search under the nav', () => {
+  const css = fs.readFileSync(VIDEO_CSS_PATH, 'utf8');
+  assert.match(css, /video::cue/);
+  assert.match(css, /var\(--cue-size/);
+  assert.match(css, /var\(--cue-bg/);
+
+  const overlayStart = css.indexOf('.search-overlay {');
+  assert.notEqual(overlayStart, -1, '.search-overlay rule must exist');
+  const overlayBlock = css.slice(overlayStart, css.indexOf('}', overlayStart) + 1);
+  assert.doesNotMatch(overlayBlock, /inset:\s*0/);
+  assert.match(overlayBlock, /top:\s*var\(--nav-height/);
+  assert.match(overlayBlock, /z-index:\s*900/);
 });

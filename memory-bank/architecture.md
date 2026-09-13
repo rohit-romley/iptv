@@ -66,7 +66,8 @@ Video CDN (HLS streams with token auth)
 - Keyed `movie:<id>:<pin>` / `episode:<series>:<season>:<episode>:<pin>`; tokenised URL TTL 200 s, file-list TTL 10 min, in-flight dedupe (two simultaneous plays mint once)
 - `?_refresh=<ts>` on `/vod/:id` bypasses the URL cache (still uses the file-list cache → a 403 recovery costs one `create_link`)
 - Any token mint clears all cached stream URLs (portal invalidates them). Measured: first play 0.75 s (was ~2.5 s), repeat play 48 ms
-- `fetchVodManifest` + `invalidateVodStream({ movieId, seasonId, episodeId, pin })`: when the upstream CDN answers 401/403 (or the fetch fails) for `/vod/:id` or `/vod-native/:id.m3u8`, the cached URL is dropped before the status is forwarded, so native-HLS TVs (no `_refresh` loop) re-mint on their next request instead of being served a dead URL for up to 200 s
+- `fetchVodManifest(title, tag, { buildUrl, refresh })` wraps `services/vod-manifest-fetch.js` `fetchManifestWithRetry`: the tokenised URL is built *inside* the helper so that a 401/403, an upstream timeout (`VOD_UPSTREAM_TIMEOUT_MS`, 8 s — the stale-token CDN stall is ≈ 30 s) or a network error drops the cached URL (`invalidateVodStream`), re-mints the token and retries once within the same request. Native-HLS TVs (no `_refresh` loop) therefore get a working manifest in one round-trip; the browser's first Play after a live channel went from 30 s to ≈ 1 s
+- `setStreamToken(token, source)` is the single assignment site for `streamToken`; it calls `vodLinkCache.dropAllStreams()` whenever the value changes (VOD or live mint)
 - Logs `[VOD CACHE] miss|hit|refresh <key>`
 
 ## Caching Strategy
@@ -78,8 +79,10 @@ Video CDN (HLS streams with token auth)
 | Categories (per type) | 5 min | `categoriesCache[cacheKey]` |
 | Auth token | 4 min | `authToken`, `authTokenTime` |
 | Stream token | 4 min | `streamToken`, `streamTokenTime` |
-| VOD list pages | 5 min | `services/vod-list-cache.js`, key `${categoryId}:${page}:${sortby}:${search}`, LRU-capped, `structuredClone` on read; `/api/vod/:categoryId` sets `X-Cache: HIT|MISS` (HIT ≈ 2 ms vs ≈ 1.8 s) |
+| VOD list pages | 5 min fresh / 30 min stale | `services/vod-list-cache.js` stale-while-revalidate, key `${categoryId}:${page}:${sortby}:${search}`, LRU-capped, `structuredClone` on read; `/api/vod/:categoryId` and `/api/vod/most-watched` set `X-Cache: HIT|STALE|MISS` (HIT ≈ 7 ms vs 3–8 s portal). `STALE` is served instantly and triggers one background `refresh()`. `services/vod-warm.js` force-refreshes Most Watched + page 1 of every browsable category every 240 s so the fresh TTL never lapses for the browse path (`VOD_WARM_CACHE=false` disables) |
+| Categories (vod) | 30 min fresh / 24 h stale | same SWR cache (`categories:vod`) |
 | VOD stream URLs | 200 s | `services/vod-link-cache.js` (see above) |
+| Title metadata (TMDB) | 7 d found / 1 d not-found | `db/meta.db` via `services/title-meta-cache.js`; in-flight dedupe; stale-found on TMDB error |
 
 ### SQLite Persistent Cache (services/)
 | Database | Tables | TTL | Purpose |
@@ -87,7 +90,13 @@ Video CDN (HLS streams with token auth)
 | `db/series.db` | series, seasons, episodes | 24h | Series hierarchy |
 | `db/ratings.db` | ratings | 30 days (real) / 3 days (`N/A`) | IMDB ratings from OMDb/TMDB. Rows carry `query_title` (the cleaned title actually sent to the API) and `reason` (`not_found`, `low_votes`, `no_key`…). A cached `N/A` is honoured when `query_title` matches the current cleaned title (case-insensitive) and refetched only on mismatch or legacy `NULL` — this closed the "Cache HIT → TMDB → Stored" loop on every hover. Garbage titles are not written. |
 | `db/subtitles.db` | subtitle_cache, quota | Permanent + daily quota | Subtitle VTT content |
-| `db/catalog.db` | vod_items, sync_state, watch_events, rec_cache | Persistent log | EN/HI playable catalog + watch events (~200) + rec cache keyed by historySignature×catalogSyncVersion (`|tmdb=1` when TMDB configured) |
+| `db/catalog.db` | vod_items, sync_state, watch_events, rec_cache | Persistent log | EN/HI playable catalog + watch events (~200) + rec cache keyed by historySignature×catalogSyncVersion (`|tmdb=1` when TMDB configured). `vod_items.tmdb_id` is written back by `/meta` matches; `GET /api/vod/item/:id` reads a row as a portal-shaped tile for deep links |
+| `db/meta.db` | title_meta | 7 d / 1 d | TMDB detail payloads for `/api/vod/:id/meta` and `/meta/season/:n` (backdrop, logo, cast, certification, trailer key, seasons, similar candidates) |
+
+### Title metadata (Netflix-style detail modal)
+- `services/title-meta.js` matches portal name+year → TMDB via `title-matcher` (year-bound, then year-less near-exact); one detail request with `append_to_response`; adult/CAM never sent
+- `similar` = TMDB recommendations+similar mapped onto **playable** `vod_items` (tmdb_id → cleaned title+year), padded with newest same-category rows; the mapping is recomputed on read so tiles follow the live catalog
+- Images are proxied same-origin through `/api/image` (`services/image-allowlist.js` allows `image.tmdb.org`, `img.youtube.com`, `i.ytimg.com`)
 
 ### Catalog sync (EN/HI)
 - Categories whose title starts with `ENGLISH` or `HINDI`; adult and CAM (`\bcam\b` on category title) dropped from sync. Rec/rating/Most Watched paths also drop items whose `name`/`title`/`raw_name` has a Cam quality tag.
@@ -117,9 +126,15 @@ Video CDN (HLS streams with token auth)
 
 ### Entry Point: `src/main.js`
 - Class `IPTVApp` with three `VideoPlayer` instances (main, hero, mini)
-- Default tab: 'vod' (Movies & Shows)
+- Default tab: 'home' (`#/home`); tabs Home / Movies / Series / My List / Live TV + Categories dropdown (`src/ui/nav.js`)
 - Feature flags in `src/config.js` (mini player, watch history, my list, playback resume, etc.)
 - Poster hover chrome (`contentCardPreviewHtml` / `handleContentCardClick`) is shared by Home rows and See-all/category grids so Play / My List / More info appear on hover in both layouts.
+- **Modal-first tiles**: clicking a poster opens the detail modal (`src/ui/detail-modal.js`) rather than playing; Play is explicit (tile hover ▶, modal Play/Resume, or `?play=1` deep link). Series play resolves the next episode via `next-episode.js`.
+- **Hash router** (`src/ui/router.js`): `#/home|movies|series|my-list|live`, `#/category/<id>`, `#/search/<q>`, `?title=<id>` opens the modal on load; `openTitleById` resolves from loaded rows → Continue Watching / My List / playback catalog → `GET /api/vod/item/:id`; unresolved titles render a disabled modal skeleton (`__unresolved`) and are never written to My List / history.
+- **Player chrome** (`src/ui/player-chrome.js`): auto-hide after 3 s (`chrome-idle`), click-to-toggle flash glyph, left/right skip zones, persisted volume/mute, pause title card, `#player-help` (`?`), buffering ring, seek tooltip, speed menu, `is-live` pill, `.player-next-up` countdown with **Watch credits**. Overlay player is full-bleed (`video.css`).
+- **Hover jaw** (`src/ui/hover-card.js`): 400 ms delay, Play / My List / More Info over the poster; no `<video>` (one stream token). `body.has-hover-card` hides the old in-tile preview.
+- **Toasts** (`src/ui/toast.js`): `showToast(msg, { type, action })`; My List removal offers Undo; playback errors read `Couldn't play "<displayTitle>" (<reason>)`.
+- **Display titles** (`src/utils/display-title.js`): every visible title (tile, hero, modal, toast, player) goes through `displayTitle(item)` so `(English)`/`(4K)`/` - HINDI | DUBBED SERIES` never leak into the UI; the raw portal name is still used for API/search/rating calls.
 
 ### State Management: `src/state/`
 - `store.js` - Central state store
@@ -128,7 +143,7 @@ Video CDN (HLS streams with token auth)
 
 ### Frontend Services: `src/services/`
 - `api.js` - API client
-- `video-player.js` - HLS.js wrapper. 403 handling: max 3 token refreshes per 90 s sliding window (timestamps, pruned); the window is cleared only by `FRAG_LOADED`/`FRAG_BUFFERED` after a refresh — never on `MANIFEST_PARSED` (the old reset there made the loop infinite). 403s within 2 s of a completed refresh are ignored (settle window; a *fatal* one schedules a single re-check). On cap: `hls.stopLoad()`, position kept, error pill "Stream token was rejected repeatedly — another device may be streaming…" with a **Retry** button (`appendRetryButton` → `retryLastSource()` reloads with a fresh `_refresh` and clears the cap). `lastKnownPosition` (from `timeupdate`) guards the post-refresh seek. Refresh continuations are session-guarded (`hlsInstance` captured before `await`)
+- `video-player.js` - HLS.js wrapper. First-manifest wait (`waitForInitialManifest`): a fatal 403 while the token-refresh path is already running (`isRefreshingToken` / settle re-check) does **not** reject `loadSource` — the wait continues until `MANIFEST_PARSED` from the refreshed URL, bounded by `manifestTimeoutMs` (45 s → `PlaybackError MANIFEST_TIMEOUT`); a failed refresh or the cap trip fails the wait (`failPendingManifestWait`); a newer `loadSource`/destroy supersedes it (`cancelPendingManifestWait`). 403 handling: max 3 token refreshes per 90 s sliding window (timestamps, pruned); the window is cleared only by `FRAG_LOADED`/`FRAG_BUFFERED` after a refresh — never on `MANIFEST_PARSED` (the old reset there made the loop infinite). 403s within 2 s of a completed refresh are ignored (settle window; a *fatal* one schedules a single re-check). On cap: `hls.stopLoad()`, position kept, error pill "Stream token was rejected repeatedly — another device may be streaming…" with a **Retry** button (`appendRetryButton` → `retryLastSource()` reloads with a fresh `_refresh` and clears the cap). `lastKnownPosition` (from `timeupdate`) guards the post-refresh seek. Refresh continuations are session-guarded (`hlsInstance` captured before `await`)
 - `image-proxy.js` - Image loading via `/api/image`
 - `storage.js` - localStorage wrapper (watch history, my list, playback positions)
 - `continue-watching.js` - Builds the Home Continue Watching row from playback catalog + in-progress positions (~5s). Taste/`iptv_watch_history` is separate (30% movie / two series episodes). `orderVodHomeGroups` places Continue Watching, My List, then For You / Because / Trending, then Most Watched, then catalog rows

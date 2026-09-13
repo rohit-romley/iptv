@@ -1,0 +1,33 @@
+---
+alwaysApply: true
+---
+# Memory Bank Protocol
+
+`memory-bank/` is project context and history. Binding rules live in `AGENTS.md` files; the memory bank explains *why* and records *what happened*.
+
+## Files and read order
+1. `memory-bank/project-overview.md` — purpose, stack, feature list, status
+2. `memory-bank/architecture.md` — auth flow, token model, caches and TTLs, frontend architecture
+3. `memory-bank/key-patterns.md` — portal quirks and lessons learned, newest waves at the bottom
+4. `memory-bank/api-reference.md` — one section per route (machine-checked against `server.js`)
+5. `memory-bank/configuration.md` — env vars, `CONFIG`, frontend flags, local-run recipe
+6. `memory-bank/file-map.md` — one line per module
+
+Read 1–3 at the start of every session; 4–6 when the task touches routes, env, or module layout.
+
+## Update triggers (same change, not a follow-up)
+- New/renamed/removed route → `api-reference.md` (the docs-contract test fails otherwise)
+- New/renamed env var or feature flag → `configuration.md`
+- New/moved/deleted module → `file-map.md`
+- New cache, TTL change, token-handling change → `architecture.md`
+- A lesson that would have saved an hour → `key-patterns.md`, as a dated block with the symptom, root cause, fix, and the test that pins it
+- Feature shipped → one line in `project-overview.md` → Key Features
+
+## Writing style
+- Name files, symbols, routes, and tests in backticks; the freshness gate checks every backticked repo path in `memory-bank/*.md`.
+- Dates are allowed on history blocks in `key-patterns.md`; elsewhere point at the command or test that produces a number instead of writing the number.
+- Delete superseded statements; do not add "(old)" annotations or keep both versions.
+
+## Size and archive
+- Keep each file readable in one pass. When `key-patterns.md` outgrows that, move the oldest dated blocks into `memory-bank/archive/key-patterns-<yyyy-mm>.md` and leave a one-line pointer. Before archiving a block, make sure any still-binding rule in it is encoded in the owning `AGENTS.md` or pinned by a test.
+- `memory-bank/archive/` is read-only history and is not loaded by default.

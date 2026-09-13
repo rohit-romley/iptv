@@ -184,3 +184,41 @@ test('row Swiper options use slidesPerView "auto" at every breakpoint so slide w
   assert.equal(seen.slidesPerView, 'auto');
   assert.equal(seen.breakpoints[320].slidesPerView, 'auto');
 });
+
+test('pageJumpTranslate moves by viewport minus peek (min 40px step)', async () => {
+  const { pageJumpTranslate } = await import('../../src/utils/swiper-registry.js');
+  assert.equal(pageJumpTranslate(0, 1, 1000, 80), -920);
+  assert.equal(pageJumpTranslate(-920, -1, 1000, 80), 0);
+  assert.equal(pageJumpTranslate(0, 1, 100, 80), -40, 'small viewport uses 40px minimum jump');
+});
+
+test('buildRowSwiperOptions navigation handlers apply a page jump with transition', async () => {
+  const { buildRowSwiperOptions } = await import('../../src/utils/swiper-registry.js');
+  const container = { querySelector: () => null };
+  const options = buildRowSwiperOptions(container);
+  assert.equal(options.freeMode, true);
+  assert.equal(typeof options.on.navigationNext, 'function');
+  assert.equal(typeof options.on.navigationPrev, 'function');
+
+  let transitionMs = null;
+  const swiper = {
+    width: 1000,
+    el: { clientWidth: 1000 },
+    translate: 0,
+    getTranslate() { return this.translate; },
+    setTranslate(value) { this.translate = value; },
+    setTransition(ms) { transitionMs = ms; },
+    minTranslate: () => 0,
+    maxTranslate: () => -2000,
+    updateProgress() {},
+    updateActiveIndex() {},
+    updateSlidesClasses() {}
+  };
+
+  options.on.navigationNext(swiper);
+  assert.equal(swiper.translate, -920);
+  assert.equal(transitionMs, 400);
+
+  options.on.navigationPrev(swiper);
+  assert.equal(swiper.translate, 0);
+});

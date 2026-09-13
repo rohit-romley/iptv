@@ -5,7 +5,12 @@ const path = require('node:path');
 const http = require('node:http');
 const express = require('express');
 
-const { catalogRowToVodItem, handleVodItemRequest, VOD_ITEM_CACHE_CONTROL } = require('../../services/vod-item.js');
+const {
+  catalogRowToVodItem,
+  handleVodItemRequest,
+  normaliseVodId,
+  VOD_ITEM_CACHE_CONTROL
+} = require('../../services/vod-item.js');
 
 const ROW = {
   id: '277427',
@@ -84,6 +89,12 @@ test('catalogRowToVodItem only accepts movie|series for kind', () => {
 
 test('catalogRowToVodItem returns null for a null row', () => {
   assert.equal(catalogRowToVodItem(null), null);
+});
+
+test('normaliseVodId export accepts decimal ids and rejects path/injection strings', () => {
+  assert.equal(normaliseVodId('12'), '12');
+  assert.equal(normaliseVodId('../x'), null);
+  assert.equal(normaliseVodId('abc'), null);
 });
 
 test('handleVodItemRequest: 200 { found:true, item } with private 5-minute Cache-Control', () => {
@@ -195,6 +206,34 @@ test('server.js registers GET /api/vod/item/:id before the /api/vod/:categoryId 
   assert.ok(itemIdx < catIdx, 'item route must be registered before the category catch-all');
   assert.match(src, /handleVodItemRequest\(catalogCache\)/);
   assert.match(src, /require\('\.\/services\/vod-item'\)/);
+});
+
+test('server.js meta routes validate vod id and season number before TMDB lookup', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../server.js'), 'utf8');
+  assert.match(src, /normaliseVodId/);
+  const metaBlock = src.slice(
+    src.indexOf("app.get('/api/vod/:id/meta'"),
+    src.indexOf("app.get('/api/vod/:categoryId'")
+  );
+  assert.match(metaBlock, /normaliseVodId\(req\.params\.id\)/);
+  assert.match(metaBlock, /found:\s*false,\s*reason:\s*'invalid_id'/);
+  const seasonRoute = metaBlock.slice(metaBlock.indexOf("app.get('/api/vod/:id/meta/season/:number'"));
+  assert.match(seasonRoute, /normaliseVodId\(req\.params\.id\)/);
+  assert.ok(
+    /positive|seasonNumber|req\.params\.number/.test(seasonRoute),
+    'season route validates season number'
+  );
+});
+
+test('server.js hoists rating-service require to top-level imports', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../server.js'), 'utf8');
+  const top = src.slice(0, src.indexOf('const app = express()'));
+  assert.match(top, /require\('\.\/services\/rating-service'\)/);
+  const ratingRoute = src.slice(src.indexOf("app.get('/api/vod/:id/rating'"));
+  assert.doesNotMatch(
+    ratingRoute.slice(0, ratingRoute.indexOf('} catch')),
+    /require\('\.\/services\/rating-service'\)/
+  );
 });
 
 test('server.js wires forced refresh into the warmer and emits X-Cache on list routes', () => {

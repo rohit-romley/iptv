@@ -1,0 +1,26 @@
+---
+alwaysApply: true
+---
+# Testing Strategy
+
+## Runner and layout
+- `node:test` + `node:assert/strict`, files named `tests/unit/<topic>.test.cjs` or `tests/integration/<topic>.test.cjs`. Unit tests are the gate: `npm run test:unit`. Single file: `node --test tests/unit/<topic>.test.cjs`.
+- CJS modules with dependencies: `tests/helpers/load-cjs-with-mocks.cjs`. ESM `src/` modules: `await import('../../src/…')` with a hand-rolled `document` / `window` stub (patterns in `tests/unit/hover-card.test.cjs`, `tests/unit/nav.test.cjs`). CSS pins read the stylesheet as text.
+- Integration tests that load `server.js` run with `CATALOG_SYNC_ON_START=false VOD_WARM_CACHE=false`.
+
+## Sequence
+1. Record the baseline: run the affected suite (or the whole unit suite) before touching code and keep the pass/fail line.
+2. Write the failing test. Name it for the behaviour ("should keep the grid when sort fetch fails").
+3. Implement until green. Run from a clean shell: `env -i PATH="$PATH" HOME="$HOME" npm run test:unit`.
+4. Report the before/after lines in the handover.
+
+## Network boundary
+Every external call is mocked at the client boundary: `fetchImpl` / `fetch` stubs for the portal, TMDB, OMDb, OpenSubtitles, OpenRouter; injectable `now` / `sleep` for schedulers and TTLs. A test that reaches the network is a bug even if it passes.
+
+## Contract tests are boundaries
+The suites listed in `AGENTS.md` → Testing (docs freshness, CSS pins, adult/CAM mirror, 403 cap, image allow-list, remote and preload contracts, rating N/A rules) encode product and security decisions.
+
+> When one fails: assume the change is wrong, not the test. If you believe the boundary should move, stop and ask; the user decides, and the owning `AGENTS.md` changes in the same edit. Never update the expected value to make it green.
+
+## Docs freshness
+`tests/unit/docs-contract.test.cjs` runs with the unit suite. If it fails after your change, the fix is in the doc (or the route/file you moved), never in `tests/helpers/docs-contract.cjs`.

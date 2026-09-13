@@ -1,0 +1,116 @@
+/* Netflix hover-card jaw. Markup + show/hide live in src/ui/hover-card.js.
+   Hidden by default. Wave 7 may @import this from index.css — do not import here. */
+
+#hover-card,
+.hover-card {
+    position: fixed;
+    z-index: 1100;
+    background: transparent;
+    color: var(--text, #ffffff);
+    border-radius: 4px;
+    overflow: hidden;
+    pointer-events: none;
+    transform: none;
+    font-family: var(--font-family, 'Helvetica Neue', Helvetica, Arial, sans-serif);
+}
+
+#hover-card[hidden],
+.hover-card[hidden],
+.hover-card.is-hidden {
+    display: none;
+    pointer-events: none;
+}
+
+.hover-card-art {
+    display: block;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    object-fit: cover;
+    background: transparent;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.hover-card-art[hidden] {
+    display: none;
+}
+
+.hover-card-title {
+    padding: 12px 12px 0;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #ffffff;
+    pointer-events: none;
+    background: #181818;
+}
+
+.hover-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 10px 12px 12px;
+    pointer-events: auto;
+    background: #181818;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85), 0 4px 16px rgba(0, 0, 0, 0.6);
+}
+
+.hover-card-btn {
+    flex-shrink: 0;
+    margin: 0 8px 0 0;
+    padding: 0;
+    font-family: inherit;
+    cursor: pointer;
+    border: 2px solid rgba(255, 255, 255, 0.7);
+    background: transparent;
+    color: #ffffff;
+    pointer-events: auto;
+}
+
+.hover-card-play {
+    height: 32px;
+    padding: 0 16px;
+    background: #fff;
+    color: #141414;
+    border-color: #fff;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.hover-card-list,
+.hover-card-info,
+.hover-card-remove {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    font-size: 16px;
+    line-height: 28px;
+    text-align: center;
+}
+
+.hover-card-remove[hidden] {
+    display: none;
+}
+
+.hover-card-play:hover,
+.hover-card-play:focus {
+    background: #e6e6e6;
+    outline: none;
+}
+
+.hover-card-list:hover,
+.hover-card-list:focus,
+.hover-card-info:hover,
+.hover-card-info:focus,
+.hover-card-remove:hover,
+.hover-card-remove:focus {
+    background: rgba(255, 255, 255, 0.15);
+    border-color: #fff;
+    outline: none;
+}
+
+/* Jaw replaces the in-tile preview overlay on pointer devices. */
+body.has-hover-card .content-card-preview {
+    display: none !important;
+}

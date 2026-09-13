@@ -194,6 +194,19 @@
     margin-bottom: 0;
 }
 
+/* Left-to-right dim so the title stays readable over faces. */
+.hero-banner::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to right,
+            rgba(0, 0, 0, 0.75) 0%,
+            rgba(0, 0, 0, 0.45) 22%,
+            transparent 55%);
+    z-index: 1;
+    pointer-events: none;
+}
+
 .hero-banner::after {
     content: '';
     position: absolute;
@@ -417,6 +430,22 @@
     pointer-events: none;
 }
 
+.hero-logo {
+    display: block;
+    max-width: min(420px, 52vw);
+    max-height: 140px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    object-position: left center;
+    margin: 0 0 0.75rem;
+    filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.7));
+}
+
+.hero-logo[hidden] {
+    display: none;
+}
+
 .hero-title {
     font-size: clamp(1.5rem, 4vw, 3.5rem);
     font-weight: 900;
@@ -535,12 +564,37 @@
     padding: 1.25rem 0 3.5rem;
     margin: -0.5rem 0 -1.5rem;
     overscroll-behavior-x: contain;
+    position: relative;
 }
 
-.content-row:hover .swiper,
-.content-row:hover .swiper-wrapper,
-.content-row:hover .swiper-slide {
-    overflow: visible !important;
+/* Row edge fades: above slides, below .swiper-button-*, clicks pass through. */
+.content-row .swiper::before,
+.content-row .swiper::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 56px;
+    z-index: 5;
+    pointer-events: none;
+}
+
+.content-row .swiper::before {
+    left: 0;
+    background: linear-gradient(to right, #141414, transparent);
+}
+
+.content-row .swiper::after {
+    right: 0;
+    background: linear-gradient(to left, #141414, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .content-row:hover .swiper,
+    .content-row:hover .swiper-wrapper,
+    .content-row:hover .swiper-slide {
+        overflow: visible !important;
+    }
 }
 
 .swiper-wrapper {
@@ -575,10 +629,12 @@
     animation: none;
 }
 
-.content-card:hover {
-    transform: scale(1.15);
-    z-index: 200;
-    transition: transform var(--transition-base), z-index 0s;
+@media (hover: hover) and (pointer: fine) {
+    .content-card:hover {
+        transform: scale(1.15);
+        z-index: 200;
+        transition: transform var(--transition-base), z-index 0s;
+    }
 }
 
 .content-card:nth-child(1) {
@@ -610,9 +666,16 @@
     position: relative;
 }
 
-.content-card:hover .content-card-inner {
-    box-shadow: var(--shadow-xl);
-    overflow: visible;
+@media (hover: hover) and (pointer: fine) {
+    .content-card:hover .content-card-inner {
+        box-shadow: var(--shadow-xl);
+        overflow: visible;
+    }
+}
+
+@keyframes poster-in {
+    from { opacity: 0.01; }
+    to { opacity: 1; }
 }
 
 .content-card-inner>img {
@@ -621,6 +684,19 @@
     object-fit: cover;
     background: var(--bg-dark);
     display: block;
+    opacity: 1;
+    animation: poster-in 280ms ease;
+}
+
+.content-card-inner>img.is-loaded,
+.content-card-inner>img[data-loaded] {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .content-card-inner>img {
+        animation: none;
+    }
 }
 
 .content-card-poster {
@@ -780,6 +856,8 @@
     z-index: 120;
 }
 
+/* Fallback in-tile reveal (source-scan tests + no-JS). The jaw hides this
+   via body.has-hover-card. Touch is overridden in (hover: none) below. */
 .content-card:hover .content-card-preview {
     opacity: 1;
     visibility: visible;
@@ -790,6 +868,20 @@
 
 .content-card:hover .content-card-info {
     opacity: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .content-card:hover .content-card-preview {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transform: translateY(0);
+        z-index: 130;
+    }
+
+    .content-card:hover .content-card-info {
+        opacity: 0;
+    }
 }
 
 .content-card-preview-actions {
@@ -924,14 +1016,32 @@
     display: none;
 }
 
-.content-card.is-season:hover,
-.content-card.is-episode:hover {
-    transform: scale(1.04);
+@media (hover: hover) and (pointer: fine) {
+    .content-card.is-season:hover,
+    .content-card.is-episode:hover {
+        transform: scale(1.04);
+    }
+
+    .content-card.is-season:hover .content-card-info,
+    .content-card.is-episode:hover .content-card-info {
+        opacity: 1;
+    }
 }
 
-.content-card.is-season:hover .content-card-info,
-.content-card.is-episode:hover .content-card-info {
-    opacity: 1;
+@media (hover: none) {
+    .content-card:hover,
+    .content-card.is-season:hover,
+    .content-card.is-episode:hover {
+        transform: none;
+    }
+
+    .content-card-preview,
+    .content-card:hover .content-card-preview {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: none;
+    }
 }
 
 /* Live channel tiles: small square logos must not be stretched into a blurry
@@ -981,6 +1091,7 @@
     top: 50%;
     transform: translateY(-50%);
     backdrop-filter: blur(10px);
+    z-index: 10;
 }
 
 .swiper-button-next:after,
@@ -1507,16 +1618,18 @@
     }
 }
 
-/* Corner chrome stays below the hover action bar */
-.content-card:hover .watched-badge,
-.content-card:hover .rating-badge,
-.content-card:hover .content-card-series-badge {
-    z-index: 11;
-}
+@media (hover: hover) and (pointer: fine) {
+    /* Corner chrome stays below the hover action bar */
+    .content-card:hover .watched-badge,
+    .content-card:hover .rating-badge,
+    .content-card:hover .content-card-series-badge {
+        z-index: 11;
+    }
 
-/* Hide rating badge on hover when content card preview is shown */
-.content-card:hover .rating-badge {
-    opacity: 0.8;
+    /* Hide rating badge on hover when content card preview is shown */
+    .content-card:hover .rating-badge {
+        opacity: 0.8;
+    }
 }
 
 .content-card-series-badge {

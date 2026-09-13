@@ -8,6 +8,77 @@
 
 function noop() {}
 
+const ROW_PAGE_JUMP_PEEK_PX = 80;
+const ROW_PAGE_JUMP_TRANSITION_MS = 400;
+
+/**
+ * @param {number} currentTranslate
+ * @param {1 | -1} direction 1 = next (more negative), -1 = prev
+ * @param {number} viewportWidth
+ * @param {number} [peekPx]
+ */
+export function pageJumpTranslate(currentTranslate, direction, viewportWidth, peekPx = ROW_PAGE_JUMP_PEEK_PX) {
+  const step = Math.max(40, viewportWidth - peekPx);
+  return currentTranslate - direction * step;
+}
+
+function clampTranslate(swiper, value) {
+  const min = typeof swiper.minTranslate === 'function' ? Number(swiper.minTranslate()) : 0;
+  const max = typeof swiper.maxTranslate === 'function' ? Number(swiper.maxTranslate()) : value;
+  const hi = Number.isFinite(min) ? min : 0;
+  const lo = Number.isFinite(max) ? max : value;
+  return Math.min(hi, Math.max(lo, value));
+}
+
+function rowViewportWidth(swiper) {
+  if (swiper && Number.isFinite(swiper.width) && swiper.width > 0) return swiper.width;
+  if (swiper && swiper.el && Number.isFinite(swiper.el.clientWidth) && swiper.el.clientWidth > 0) {
+    return swiper.el.clientWidth;
+  }
+  return 0;
+}
+
+function applyRowPageJump(swiper, direction) {
+  if (!swiper || typeof swiper.getTranslate !== 'function' || typeof swiper.setTranslate !== 'function') {
+    return;
+  }
+  const next = pageJumpTranslate(
+    Number(swiper.getTranslate()),
+    direction,
+    rowViewportWidth(swiper),
+    ROW_PAGE_JUMP_PEEK_PX
+  );
+  const clamped = clampTranslate(swiper, next);
+  if (typeof swiper.setTransition === 'function') swiper.setTransition(ROW_PAGE_JUMP_TRANSITION_MS);
+  swiper.setTranslate(clamped);
+  if (typeof swiper.updateProgress === 'function') swiper.updateProgress();
+  if (typeof swiper.updateActiveIndex === 'function') swiper.updateActiveIndex();
+  if (typeof swiper.updateSlidesClasses === 'function') swiper.updateSlidesClasses();
+}
+
+function navigationElements(el) {
+  if (!el) return [];
+  if (typeof el.length === 'number' && typeof el.forEach === 'function') return [...el];
+  return [el];
+}
+
+function bindRowPageJumpNavigation(swiper) {
+  const nav = swiper && swiper.navigation;
+  if (!nav) return;
+  const bind = (elements, direction) => {
+    navigationElements(elements).forEach((button) => {
+      if (!button || typeof button.addEventListener !== 'function') return;
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        applyRowPageJump(swiper, direction);
+      }, true);
+    });
+  };
+  bind(nav.nextEl, 1);
+  bind(nav.prevEl, -1);
+}
+
 /**
  * Options for one content row carousel. `slidesPerView: 'auto'` at every
  * breakpoint so the slide width follows the `.content-card` CSS width
@@ -32,6 +103,17 @@ export function buildRowSwiperOptions(swiperContainer, { modules = [] } = {}) {
       nextEl: query('.swiper-button-next'),
       prevEl: query('.swiper-button-prev')
     },
+    on: {
+      init(swiper) {
+        bindRowPageJumpNavigation(swiper);
+      },
+      navigationNext(swiper) {
+        applyRowPageJump(swiper, 1);
+      },
+      navigationPrev(swiper) {
+        applyRowPageJump(swiper, -1);
+      }
+    },
     breakpoints: {
       320: { slidesPerView: 'auto', spaceBetween: 8 },
       640: { slidesPerView: 'auto', spaceBetween: 10 },
@@ -46,14 +128,6 @@ function defaultResolveContainer(el) {
     return el;
   }
   return typeof el.querySelector === 'function' ? el.querySelector('.swiper') : null;
-}
-
-function clampTranslate(swiper, value) {
-  const min = typeof swiper.minTranslate === 'function' ? Number(swiper.minTranslate()) : 0;
-  const max = typeof swiper.maxTranslate === 'function' ? Number(swiper.maxTranslate()) : value;
-  const hi = Number.isFinite(min) ? min : 0;
-  const lo = Number.isFinite(max) ? max : value;
-  return Math.min(hi, Math.max(lo, value));
 }
 
 export function createSwiperRegistry({
@@ -180,4 +254,4 @@ export function createSwiperRegistry({
   };
 }
 
-export default { buildRowSwiperOptions, createSwiperRegistry };
+export default { buildRowSwiperOptions, createSwiperRegistry, pageJumpTranslate };

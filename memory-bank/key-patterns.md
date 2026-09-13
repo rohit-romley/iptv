@@ -259,3 +259,42 @@ Hard token rules:
 **Harness lessons:** ego-browser MCP can drop — the `ego-browser` CLI resumes spaces (`taskSpace(2)`); CDP session state (offline emulation) does NOT survive across CLI rounds, so fault-injection tests must run start-to-finish in one heredoc; `document.querySelector('video')` hits the hero video first — probe `#video-player-overlay` / `#mini-player-video` by id; player control bar auto-hides, wake it with mouse move before clicking CC.
 
 **Known follow-ups (not fixed):** Movies view fetches categories serially (~1.3s each — parallelize); sequential repaint rating refetch (badge result cache); old CW entries with posters in no bucket stay poster-less; `main.js showError` uses native `alert()` (replace with toast); 120px logos upscale blurry in tiles (consider 320px + nicer fallback).
+
+## Netflix-parity wave (brainstorm → spec → 5 waves of parallel subagents + ego-browser QA, 2026-09-11)
+
+Scope: close every UI/UX + QoL gap vs Netflix that the portal allows. Delivered: hash router + deep links, Netflix-style detail modal (TMDB backdrop/logo/cast/certification/trailer/episode stills/More Like This), Top 10 row, 16:9 live tiles, transparent→solid nav + Categories dropdown, player chrome (auto-hide, speed, LIVE pill, next-up countdown, full-bleed), toasts with Undo, display-title cleaning, SWR list cache + warmer, `/api/vod/item/:id`, stale-token hardening. Suite grew 596 → 660+ green.
+
+**Process that worked:** one coordinator (ego-browser space 4) + disjoint-file-ownership subagents; each agent gets a brief in `/tmp/nfx/briefs/` and writes `/tmp/nfx/reports/`; stage by path, never `git add -A` while agents run; coordinator restarts servers (agents never do); every defect round = fresh human-style QA sweep with `window.__qa` instrumentation (console.error/warn, window errors, unhandledrejection, fetch status/ms/X-Cache) → zero-error gate before shipping.
+
+**Lessons (portal/CDN):**
+- ONE stream token per account. A live-channel `create_link` re-mints `streamToken`, which silently kills every cached VOD URL in `vod-link-cache`. Symptom: first VOD play after watching live stalls exactly 30 s then 403/404 (CDN holds a stale-token request open with the STB UA; without the STB UA it 403s instantly). Fix: single `setStreamToken()` setter that always `dropAllStreams()`, plus upstream fetch timeout + one in-request token retry on 401/403/timeout.
+- Client side, a fatal 403 during `loadSource` must not reject when a token refresh is already in flight — wait for `MANIFEST_PARSED` (bounded `MANIFEST_TIMEOUT`) or the spurious "Failed to play" toast appears while the stream actually starts.
+- Portal `year` is often the *added* year → TMDB matching must retry year-less and then demand a near-exact title; never `results[0]`.
+- After a list-cache TTL lapse every category row is a `MISS` storm (3–8 s each through the 500 ms scheduler). SWR (`HIT|STALE|MISS`) + a forced warmer every 240 s keeps browse at ≈ 7 ms; `peek()` lets the warmer skip what a user just refreshed.
+
+**Lessons (UI):**
+- Modal-first tiles: posters open the modal; Play is always an explicit affordance. Deep links may arrive before any row is loaded — resolve via `/api/vod/item/:id` and render a disabled skeleton (`__unresolved`); never persist `Loading…` placeholders into My List / history.
+- Every visible title goes through `displayTitle()`; raw portal names stay for API calls. Player title format `Reacher · S1:E4 In a Tree` uses TMDB episode names when available.
+- Trailer iframe lives inside `.dm-hero` (toggle `■ Stop trailer`); Escape stops the trailer before closing the modal.
+- Full-bleed overlay player needs `width/height: 100%; max-width: none; aspect-ratio: auto` and scrims on `::before/::after` so controls stay legible on bright frames.
+- Nav tab for Home is `data-category="all"`; CW remove button is `.content-card-preview-btn.remove`.
+
+**Lessons (ego-browser harness):** `page.click` auto-scroll hangs on far-offscreen tiles → `scrollIntoView` via evaluate then `page.mouse.click(x, y)`; refs are invalidated after any `evaluate`; dropdowns close on ego's pre-action document click → open and pick via coordinate clicks; `Emulation.clearDeviceMetricsOverride` did not restore the desktop viewport — set an explicit override (1620×933) and reload; hash-only `goto` keeps `window.__qa`; make instrumentation idempotent because Vite HMR full-reloads mid-run when agents commit; macOS lacks `timeout` — use `curl -m`.
+
+**Known follow-ups:** warmer refreshes only page 1/`added`; `channelsCache` is still a plain TTL; ≤480 px transport buttons are 34 px (pinned by css-mobile-nav test H8); `closeDetailOverlay()` bypasses trailer-first Escape (keyboard path is correct); `open()` on the same id refetches meta; series tab re-render of 550 cards ≈ 700 ms (profile `contentRowHtml`).
+
+## Netflix QoL wave (2026-09-11, DND)
+
+Closed remaining gaps vs Netflix web that do not need new portal APIs: hover jaw (400 ms, no `<video>` — one stream token), row fades + page jumps, search under nav, hero TMDB logo, My List grid, pause card / skip zones / volume persist / `?` help / `0–9` / `N`, modal More + current episode, `parseDisplayTitle` unification, subtitle appearance, Wave 5 robustness (LOAD_SUPERSEDED settle, allow-list `endsWith('.'+portal)`, meta `invalid_id`).
+
+**Lessons:** `body.has-hover-card` must hide in-tile `.content-card-preview` or both chrome stack; poster `opacity: 0` until `.is-loaded` blanks the Home row if JS never adds the class — use a CSS `poster-in` animation instead; ego-browser `fill` on the search input may not fire `input` (debounce never runs) — type or dispatch `input`; `document.querySelector('video')` is still the hero video.
+
+**Still not Netflix (no data / out of scope):** profiles, match %, Skip Intro, tile trailer autoplay, EPG now-playing, notifications.
+
+## Hover jaw stealing poster clicks and row wheel (2026-09-12)
+
+**Symptom:** After the 400 ms hover jaw appears, clicking the poster does nothing (only ℹ opens the sheet) and a horizontal trackpad swipe no longer pans the row.
+
+**Root cause:** `#hover-card` is `position: fixed` on `document.body` with `pointer-events: auto` and an inline `pointerEvents = 'auto'` in `positionOver`. It sits over the tile, so clicks land on `.hover-card-art` (no handler) and `wheel` never reaches `applySwiperRowWheel`.
+
+**Fix:** Jaw/art/title are `pointer-events: none`; Play / + / ℹ stay `auto`. A non-button jaw click fires `onInfo`. Wheel on the jaw or the attached row hides the jaw (and a jaw-wheel is redispatched onto the tile). `openDetailOverlay` also `hoverCard.hide()`. The jaw must stay `transform: none` — `.content-card:hover` is already `scale(1.15)` (`tests/unit/css-mobile-nav.test.cjs`); stacking `scale(1.35)` on `getBoundingClientRect()` (which includes that hover scale) was a second zoom (~1.55×) that overlapped neighbors. The jaw sheet is transparent and `.hover-card-art` is `opacity: 0` so the tile `.watched-badge` (z-index 12) stays visible through it; Play / + / ℹ keep the dark bar. Pinned by `tests/unit/hover-card.test.cjs`.

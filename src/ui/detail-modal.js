@@ -13,6 +13,7 @@
  */
 
 import { isInProgressPlayback, resolveWatchKind } from '../utils/watch-status.js';
+import { parseDisplayTitle } from '../utils/display-title.js';
 import {
   buildMetaLine,
   episodeDisplayName,
@@ -22,7 +23,6 @@ import {
   mergeEpisodeMeta,
   nextSeasonAfter,
   normalizeProgressMap,
-  parseTitleTags,
   pickNextUpEpisode,
   pickNextUpSeason,
   playButtonLabel,
@@ -42,6 +42,7 @@ const UNKNOWN_TITLE = 'Unknown title';
 const LOADING_TITLE_HINT = 'Loading title…';
 const TRAILER_LABEL = '▶︎ Trailer';
 const TRAILER_STOP_LABEL = '■ Stop trailer';
+const EPISODE_SKELETON_COUNT = 4;
 
 function make(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -113,6 +114,11 @@ function scrollToTop(node) {
   if (!node) return;
   if (typeof node.scrollTo === 'function') node.scrollTo(0, 0);
   else node.scrollTop = 0;
+}
+
+function afterPaint(fn) {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn);
+  else fn();
 }
 
 class DetailModal {
@@ -262,6 +268,11 @@ class DetailModal {
     const tagline = make(doc, 'p', 'dm-tagline');
     tagline.hidden = true;
     const overview = make(doc, 'p', 'dm-overview');
+    const overviewMore = make(doc, 'button', 'dm-overview-more', 'More');
+    overviewMore.setAttribute('type', 'button');
+    overviewMore.setAttribute('aria-expanded', 'false');
+    overviewMore.hidden = true;
+    overviewMore.addEventListener('click', () => this.toggleOverview());
     const progress = make(doc, 'div', 'dm-progress');
     progress.hidden = true;
     const progressBar = make(doc, 'div', 'dm-progress-bar');
@@ -269,7 +280,7 @@ class DetailModal {
     progressBar.appendChild(progressFill);
     const progressLeft = make(doc, 'span', 'dm-progress-left');
     progress.append(progressBar, progressLeft);
-    main.append(meta, genres, tagline, overview, progress);
+    main.append(meta, genres, tagline, overview, overviewMore, progress);
     const side = make(doc, 'aside', 'dm-side');
     body.append(main, side);
 
@@ -302,7 +313,7 @@ class DetailModal {
 
     this.el = {
       panel, closeBtn, hero, heroImg, title, play, list, watched, trailer,
-      meta, genres, tagline, overview, progress, progressFill, progressLeft, side,
+      meta, genres, tagline, overview, overviewMore, progress, progressFill, progressLeft, side,
       episodes, seasonSelect, episodeList, episodesEmpty, similar, similarGrid, trailerFrame, iframe
     };
   }
@@ -425,6 +436,7 @@ class DetailModal {
     this.el.progress.hidden = true;
     this.el.genres.textContent = '';
     this.el.heroImg.classList.remove('is-portrait');
+    this.setOverview('');
     this.setPlayBusy(false);
   }
 
@@ -451,6 +463,23 @@ class DetailModal {
     return this.portalTitle || this.metaTitle || '';
   }
 
+  /** Clamp the overview to 3 lines unless the viewer expands it. */
+  setOverview(text) {
+    const value = String(text == null ? '' : text);
+    this.el.overview.textContent = value;
+    this.el.overview.classList.remove('is-expanded');
+    const more = this.el.overviewMore;
+    more.textContent = 'More';
+    more.setAttribute('aria-expanded', 'false');
+    more.hidden = !value.trim();
+  }
+
+  toggleOverview() {
+    const expanded = this.el.overview.classList.toggle('is-expanded');
+    this.el.overviewMore.textContent = expanded ? 'Less' : 'More';
+    this.el.overviewMore.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+
   /**
    * Item handed to onPlay / onPlayEpisode. Normally the portal record itself
    * (same reference — main.js compares ids and hydrates by it). When the
@@ -466,13 +495,13 @@ class DetailModal {
 
   renderPortal(item) {
     const hasName = !isPlaceholderName(item.name);
-    const tags = hasName ? parseTitleTags(item.name) : { title: '', language: '', quality: '' };
-    this.portalTitle = hasName ? (tags.title || String(item.name || '')) : '';
+    const parsed = hasName ? parseDisplayTitle(item.name) : { title: '', language: null, quality: null };
+    this.portalTitle = hasName ? (parsed.title || String(item.name || '')) : '';
     this.setTitle(this.portalTitle);
-    this.el.overview.textContent = String(item.description || item.overview || item.plot || '');
+    this.setOverview(item.description || item.overview || item.plot || '');
 
-    const quality = tags.quality || (item.hd === 1 || item.hd === '1' || item.hd === true ? 'HD' : '');
-    this.chips = [quality, tags.language].filter(Boolean);
+    const quality = parsed.quality || (item.hd === 1 || item.hd === '1' || item.hd === true ? 'HD' : '');
+    this.chips = [quality, parsed.language].filter(Boolean);
     this.renderMeta({ year: item.year, runtime: item.time, rating: item.rating_imdb });
     this.renderGenres(String(item.genres_str || '').split(',').map((g) => g.trim()).filter(Boolean));
     this.renderSide({
@@ -647,7 +676,7 @@ class DetailModal {
       this.el.tagline.textContent = String(meta.tagline);
       this.el.tagline.hidden = false;
     }
-    if (meta.overview) this.el.overview.textContent = String(meta.overview);
+    if (meta.overview) this.setOverview(meta.overview);
     if (Array.isArray(meta.genres) && meta.genres.length) this.renderGenres(meta.genres);
     this.renderMeta({
       year: meta.year || item.year,
@@ -691,7 +720,7 @@ class DetailModal {
       if (poster) img.src = poster;
       else posterBox.classList.add('is-empty');
       posterBox.appendChild(img);
-      const title = parseTitleTags(similar.name).title || String(similar.name || '');
+      const title = parseDisplayTitle(similar.name).title || String(similar.name || '');
       const year = String(similar.year || '').match(/\d{4}/);
       const metaText = [year ? year[0] : '', similarKindLabel(similar)].filter(Boolean).join(' · ');
       card.append(posterBox, make(this.doc, 'span', 'dm-similar-title', title), make(this.doc, 'span', 'dm-similar-meta', metaText));
@@ -800,6 +829,7 @@ class DetailModal {
       return Promise.resolve();
     }
     this.el.episodeList.setAttribute('aria-busy', 'true');
+    this.renderEpisodeSkeletons();
     const item = this.item;
     const episodesPromise = this.callAsync('fetchEpisodes', item, season);
     const seasonMetaPromise = this.callAsync('fetchSeasonMeta', item, seasonNumber(season)).catch(() => null);
@@ -821,11 +851,25 @@ class DetailModal {
       });
   }
 
+  renderEpisodeSkeletons() {
+    const list = this.el.episodeList;
+    list.textContent = '';
+    this.el.episodesEmpty.hidden = true;
+    for (let i = 0; i < EPISODE_SKELETON_COUNT; i += 1) {
+      list.appendChild(make(this.doc, 'li', 'dm-episode is-skeleton'));
+    }
+  }
+
   renderEpisodes(episodes) {
     const list = this.el.episodeList;
     list.textContent = '';
     const rows = Array.isArray(episodes) ? episodes : [];
     this.el.episodesEmpty.hidden = rows.length > 0;
+    const nextUp = this.nextUp();
+    const currentId = nextUp && nextUp.episode && nextUp.episode.id != null
+      ? String(nextUp.episode.id)
+      : '';
+    let currentRow = null;
     rows.forEach((episode) => {
       const tmdb = episode.tmdb || null;
       const progress = this.progressMap[String(episode.id)] || null;
@@ -836,6 +880,10 @@ class DetailModal {
       const row = make(this.doc, 'li', 'dm-episode');
       row.setAttribute('data-episode-id', String(episode.id));
       row.setAttribute('tabindex', '0');
+      if (currentId && String(episode.id) === currentId) {
+        row.classList.add('is-current');
+        currentRow = row;
+      }
 
       const number = episode.number != null ? String(episode.number) : '';
       const still = make(this.doc, 'div', 'dm-ep-still');
@@ -863,6 +911,9 @@ class DetailModal {
       row.append(make(this.doc, 'span', 'dm-ep-num', number), still, text);
       list.appendChild(row);
     });
+    if (currentRow && typeof currentRow.scrollIntoView === 'function') {
+      afterPaint(() => currentRow.scrollIntoView({ block: 'nearest' }));
+    }
   }
 
   // --------------------------------------------------------------- actions
@@ -899,14 +950,14 @@ class DetailModal {
   onEpisodeListClick(event) {
     const target = event && event.target;
     const row = target && typeof target.closest === 'function' ? target.closest('.dm-episode') : null;
-    if (row) this.playEpisodeRow(row);
+    if (row && !row.classList.contains('is-skeleton')) this.playEpisodeRow(row);
   }
 
   onEpisodeListKeydown(event) {
     if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
     const target = event.target;
     const row = target && typeof target.closest === 'function' ? target.closest('.dm-episode') : null;
-    if (!row) return;
+    if (!row || row.classList.contains('is-skeleton')) return;
     event.preventDefault();
     this.playEpisodeRow(row);
   }

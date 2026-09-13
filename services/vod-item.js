@@ -117,5 +117,6 @@ function handleVodItemRequest(catalog, { logger = console } = {}) {
 module.exports = {
   VOD_ITEM_CACHE_CONTROL,
   catalogRowToVodItem,
-  handleVodItemRequest
+  handleVodItemRequest,
+  normaliseVodId
 };

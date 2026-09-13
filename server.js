@@ -49,9 +49,10 @@ const {
     DEFAULT_UPSTREAM_TIMEOUT_MS
 } = require('./services/vod-manifest-fetch');
 const { createVodListCache, vodListKey } = require('./services/vod-list-cache');
-const { handleVodItemRequest } = require('./services/vod-item');
+const { handleVodItemRequest, normaliseVodId } = require('./services/vod-item');
 const { cleanTitleForApi } = require('./services/title-clean');
 const ratingCache = require('./services/rating-cache');
+const ratingService = require('./services/rating-service');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1778,12 +1779,24 @@ function queryString(value) {
     return typeof value === 'string' ? value.trim() : '';
 }
 
+/** Positive season index from `:number` (1-based). */
+function normaliseSeasonNumber(raw) {
+    const id = normaliseVodId(raw);
+    if (!id) return null;
+    const n = Number(id);
+    return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
 // API: TMDB title metadata — always 200; `found:false` carries a reason.
 app.get('/api/vod/:id/meta', async (req, res) => {
+    const vodId = normaliseVodId(req.params.id);
+    if (!vodId) {
+        return res.json({ found: false, reason: 'invalid_id' });
+    }
     try {
         const kindParam = queryString(req.query.kind);
         const meta = await titleMetaService.getTitleMeta({
-            vodId: req.params.id,
+            vodId,
             title: queryString(req.query.title),
             year: queryString(req.query.year) || null,
             kind: kindParam === 'movie' || kindParam === 'series' ? kindParam : 'auto',
@@ -1798,10 +1811,15 @@ app.get('/api/vod/:id/meta', async (req, res) => {
 
 // API: TMDB season detail (episode names / stills / runtimes)
 app.get('/api/vod/:id/meta/season/:number', async (req, res) => {
+    const vodId = normaliseVodId(req.params.id);
+    const seasonNumber = normaliseSeasonNumber(req.params.number);
+    if (!vodId || seasonNumber == null) {
+        return res.json({ found: false, reason: 'invalid_id' });
+    }
     try {
         const season = await titleMetaService.getSeasonMeta({
-            vodId: req.params.id,
-            seasonNumber: req.params.number,
+            vodId,
+            seasonNumber,
             title: queryString(req.query.title),
             year: queryString(req.query.year) || null,
             category: queryString(req.query.category)
@@ -1956,7 +1974,6 @@ app.get('/api/vod/:id/rating', async (req, res) => {
         console.log(`[RATING API] Fetching rating for: ${title} (${year || 'no year'})`);
 
         // Fetch rating (uses cache + API)
-        const ratingService = require('./services/rating-service');
         const ratingData = await ratingService.getRating(vodId, title, year);
 
         if (!ratingData || ratingData.rating === 'N/A') {

@@ -186,6 +186,8 @@ async function setup({ storage = fakeStorage(), idleMs = 3000 } = {}) {
   video.ended = false;
   video.duration = 1000;
   video.playbackRate = 1;
+  video.volume = 1;
+  video.muted = false;
   player.appendChild(video);
 
   const transport = fakeElement('div');
@@ -210,12 +212,16 @@ async function setup({ storage = fakeStorage(), idleMs = 3000 } = {}) {
   const fullscreenButton = fakeElement('button');
   fullscreenButton.id = 'video-fullscreen';
   controlsRow.appendChild(fullscreenButton);
+  const volumeInput = fakeElement('input');
+  volumeInput.id = 'video-volume';
+  volumeInput.value = '1';
+  controlsRow.appendChild(volumeInput);
 
   const documentRef = fakeElement('#document');
   documentRef.createElement = (tag) => fakeElement(tag);
   documentRef.createElementNS = (_ns, tag) => fakeElement(tag);
 
-  const calls = { togglePlay: 0, toggleFullscreen: 0, nextEpisode: 0 };
+  const calls = { togglePlay: 0, toggleFullscreen: 0, nextEpisode: 0, seekBy: [], seekPercent: [] };
   const chrome = createPlayerChrome({
     overlay,
     video,
@@ -229,6 +235,8 @@ async function setup({ storage = fakeStorage(), idleMs = 3000 } = {}) {
     },
     onToggleFullscreen: () => { calls.toggleFullscreen += 1; },
     onNextEpisode: () => { calls.nextEpisode += 1; },
+    onSeekBy: (delta) => { calls.seekBy.push(delta); },
+    onSeekPercent: (percent) => { calls.seekPercent.push(percent); },
     formatTime,
     storage,
     idleMs,
@@ -623,7 +631,7 @@ test('next-up: counts down every second and fires onNextEpisode at zero', async 
   assert.ok(card.querySelector('.player-next-up-play'));
   assert.ok(card.querySelector('.player-next-up-cancel'));
   assert.equal(card.querySelector('.player-next-up-play').textContent, 'Play now');
-  assert.equal(card.querySelector('.player-next-up-cancel').textContent, 'Cancel');
+  assert.equal(card.querySelector('.player-next-up-cancel').textContent, 'Watch credits');
 
   timers.advance(1000);
   assert.equal(text.textContent, 'Playing in 2…');
@@ -696,6 +704,133 @@ test('next-up: card is anchored to the player box and only the title is a live r
 });
 
 // ---------------------------------------------------------------------------
+// 10. Volume persist, skip zones, pause card, help (Task 10 QoL)
+// ---------------------------------------------------------------------------
+
+test('volume: stored iptv_playback_volume 0.4 is applied on create', async () => {
+  const storage = fakeStorage({ iptv_playback_volume: '0.4', iptv_playback_muted: '0' });
+  const { video, overlay } = await setup({ storage });
+  assert.equal(video.volume, 0.4);
+  assert.equal(video.muted, false);
+  assert.equal(overlay.querySelector('#video-volume').value, '0.4');
+});
+
+test('volume: volumechange writes iptv_playback_volume and iptv_playback_muted', async () => {
+  const storage = fakeStorage();
+  const { video } = await setup({ storage });
+  video.volume = 0.55;
+  video.muted = true;
+  video.dispatch('volumechange');
+  assert.equal(storage.getItem('iptv_playback_volume'), '0.55');
+  assert.equal(storage.getItem('iptv_playback_muted'), '1');
+
+  video.volume = 2.5;
+  video.muted = false;
+  video.dispatch('volumechange');
+  assert.equal(storage.getItem('iptv_playback_volume'), '1');
+  assert.equal(storage.getItem('iptv_playback_muted'), '0');
+});
+
+test('skip: click left third calls onSeekBy(-10) and flashes back', async () => {
+  const { overlay, video, timers, calls } = await setup();
+  // fake getBoundingClientRect is left 100, width 200 → left third is clientX < ~167
+  video.dispatch('click', { clientX: 120 });
+  timers.advance(250);
+  assert.deepEqual(calls.seekBy, [-10]);
+  assert.equal(calls.togglePlay, 0, 'left third must not toggle play');
+  const flash = overlay.querySelector('.player-flash');
+  assert.ok(flash);
+  assert.equal(flash.getAttribute('data-kind'), 'back');
+});
+
+test('skip: click center calls onTogglePlay after the double-click timer', async () => {
+  const { video, timers, calls } = await setup();
+  video.dispatch('click', { clientX: 200 });
+  assert.equal(calls.togglePlay, 0);
+  assert.deepEqual(calls.seekBy, []);
+  timers.advance(250);
+  assert.equal(calls.togglePlay, 1);
+  assert.deepEqual(calls.seekBy, []);
+});
+
+test('skip: click right third calls onSeekBy(10); live mode no-ops skip zones', async () => {
+  const { chrome, overlay, video, timers, calls } = await setup();
+  video.dispatch('click', { clientX: 280 });
+  timers.advance(250);
+  assert.deepEqual(calls.seekBy, [10]);
+  assert.equal(overlay.querySelector('.player-flash').getAttribute('data-kind'), 'forward');
+  assert.equal(calls.togglePlay, 0);
+
+  chrome.setLive(true);
+  video.dispatch('click', { clientX: 120 });
+  timers.advance(250);
+  assert.equal(calls.seekBy.length, 1, 'live left-third must not seek');
+});
+
+test('skip: a left/right tap on already-awake chrome skips instead of toggling play', async () => {
+  const { overlay, video, timers, calls } = await setup();
+  overlay.dispatch('touchstart', { clientX: 120 });
+  video.dispatch('click', { clientX: 120 });
+  timers.advance(250);
+  assert.deepEqual(calls.seekBy, [-10]);
+  assert.equal(calls.togglePlay, 0);
+});
+
+test('pause card: setTitleCard then setPaused(true) shows the title; play hides it', async () => {
+  const { chrome, overlay } = await setup();
+  chrome.setTitleCard({ title: 'The Diplomat', subtitle: 'S1 · E3', remaining: '32:10 left' });
+  assert.equal(overlay.querySelector('.player-pause-card'), null, 'card is lazy and hidden while playing');
+
+  chrome.setPaused(true);
+  const card = overlay.querySelector('.player-pause-card');
+  assert.ok(card, 'pause card is created inside the overlay');
+  assert.equal(card.classList.contains('is-visible'), true);
+  assert.equal(card.querySelector('.player-pause-card-title').textContent, 'The Diplomat');
+  assert.equal(card.querySelector('.player-pause-card-subtitle').textContent, 'S1 · E3');
+  assert.equal(card.querySelector('.player-pause-card-remaining').textContent, '32:10 left');
+
+  chrome.setPaused(false);
+  assert.equal(card.classList.contains('is-visible'), false);
+});
+
+test('next-up: cancel button label is Watch credits', async () => {
+  const { chrome, overlay } = await setup();
+  chrome.showNextUpCountdown({ title: 'E2', seconds: 5 });
+  assert.equal(overlay.querySelector('.player-next-up-cancel').textContent, 'Watch credits');
+  chrome.hideNextUpCountdown();
+});
+
+test('help: toggleHelp adds #player-help; hideHelp and isHelpOpen follow', async () => {
+  const { chrome, overlay } = await setup();
+  assert.equal(typeof chrome.toggleHelp, 'function');
+  assert.equal(typeof chrome.hideHelp, 'function');
+  assert.equal(typeof chrome.isHelpOpen, 'function');
+  assert.equal(chrome.isHelpOpen(), false);
+
+  chrome.toggleHelp();
+  const help = overlay.querySelector('#player-help');
+  assert.ok(help, 'toggleHelp adds #player-help');
+  assert.equal(help.id, 'player-help');
+  assert.equal(chrome.isHelpOpen(), true);
+  const listed = help.querySelectorAll('kbd').map((el) => el.textContent).join(' ');
+  assert.match(listed, /Space/);
+  assert.match(listed, /0–9|0-9/);
+  assert.match(listed, /Esc/);
+
+  chrome.hideHelp();
+  assert.equal(chrome.isHelpOpen(), false);
+});
+
+test('help: Esc on the overlay closes help first', async () => {
+  const { chrome, overlay } = await setup();
+  chrome.toggleHelp();
+  assert.equal(chrome.isHelpOpen(), true);
+  const esc = overlay.dispatch('keydown', { key: 'Escape' });
+  assert.equal(chrome.isHelpOpen(), false);
+  assert.equal(esc.propagationStopped, true);
+});
+
+// ---------------------------------------------------------------------------
 // 9. destroy()
 // ---------------------------------------------------------------------------
 
@@ -707,6 +842,9 @@ test('destroy: removes every listener, timer and created element', async () => {
   chrome.setLive(true);
   chrome.setLive(false);
   chrome.showNextUpCountdown({ title: 'X', seconds: 9 });
+  chrome.setTitleCard({ title: 'Destroyed' });
+  chrome.setPaused(true);
+  chrome.toggleHelp();
   controlsRow.querySelector('#video-speed').dispatch('click');
   video.dispatch('click');
   assert.ok(timers.pendingCount() > 0);
@@ -723,6 +861,8 @@ test('destroy: removes every listener, timer and created element', async () => {
   assert.equal(overlay.querySelector('.player-spinner'), null);
   assert.equal(overlay.querySelector('.video-seek-tooltip'), null);
   assert.equal(overlay.querySelector('.player-next-up'), null);
+  assert.equal(overlay.querySelector('.player-pause-card'), null);
+  assert.equal(overlay.querySelector('#player-help'), null);
   assert.equal(controlsRow.querySelector('#video-speed'), null);
   assert.equal(controlsRow.querySelector('.video-speed-menu'), null);
   assert.equal(timeGroup.querySelector('.player-live-pill'), null);
@@ -779,6 +919,9 @@ test('css: player-chrome.css hides chrome + cursor when idle and hides seek/skip
   assert.match(css, /\.video-seek-tooltip/);
   assert.match(css, /\.video-speed-menu/);
   assert.match(css, /\.player-next-up/);
+  assert.match(css, /\.player-pause-card/);
+  assert.match(css, /#player-help|\.player-help/);
+  assert.match(css, /max-width:\s*420px/);
   assert.doesNotMatch(css, /:has\(/, 'Chrome 56 safe: no :has()');
 });
 

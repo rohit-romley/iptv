@@ -14,6 +14,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '../..');
 const MAIN_JS = path.join(ROOT, 'src/main.js');
+const INDEX_HTML = path.join(ROOT, 'index.html');
 const COMPONENTS_CSS = path.join(ROOT, 'src/styles/components.css');
 
 const read = (file) => fs.readFileSync(file, 'utf8');
@@ -436,4 +437,83 @@ test('D-6 empty My List renders a Browse Home CTA wired to the Home tab', () => 
   assert.match(css, /\.my-list-empty-cta \{[^}]*cursor: pointer;/);
   assert.match(css, /\.my-list-empty-cta:hover \{/);
   assert.match(css, /\.my-list-empty-cta:focus-visible \{/);
+});
+
+// ---------------------------------------------------------------------------
+// Netflix QoL wave 3 — main.js + index.html wiring.
+// ---------------------------------------------------------------------------
+
+test('QoL: escapeHtml is attribute-safe (quotes as &quot; and &#39;)', () => {
+  const body = method('escapeHtml');
+  assert.match(body, /&quot;/);
+  assert.match(body, /&#39;/);
+});
+
+test('QoL: createHoverCard is imported and attached to content rows', () => {
+  assert.match(main, /import \{ createHoverCard \} from '\.\/ui\/hover-card\.js'/);
+  assert.match(main, /createHoverCard\(/);
+  assert.match(main, /has-hover-card/);
+  assert.match(main, /delayMs: 400/);
+  assert.match(main, /this\.hoverCard\.attach\(this\.elements\.contentRows\)/);
+});
+
+test('QoL: LOAD_SUPERSEDED is swallowed and closeVideoOverlay unlocks persist', () => {
+  assert.match(main, /LOAD_SUPERSEDED/);
+  assert.match(main, /PLAYBACK_ERROR_CODES/);
+  const close = method('closeVideoOverlay');
+  assert.match(close, /this\.videoPlayer\.destroy\(\)/);
+  assert.match(close, /positionPersistLocked = false/);
+  assert.match(method('playEpisode'), /LOAD_SUPERSEDED/);
+  assert.match(method('playVod'), /LOAD_SUPERSEDED/);
+});
+
+test('QoL: handleAppKeydown handles seek-percent, toggle-help, and next-episode', () => {
+  const keydown = method('handleAppKeydown');
+  assert.match(keydown, /isHelpOpen/);
+  assert.match(keydown, /hideHelp\(\)/);
+  assert.ok(
+    keydown.indexOf('isHelpOpen') < keydown.indexOf('resolveKeyboardShortcut'),
+    'help overlay Escape is handled before resolveKeyboardShortcut'
+  );
+  assert.match(keydown, /case 'seek-percent':/);
+  assert.match(keydown, /case 'toggle-help':/);
+  assert.match(keydown, /case 'next-episode':/);
+});
+
+test('QoL: applyMyListBrowseView hides the hero and paints a wrapping my-list-grid', () => {
+  const view = method('applyMyListBrowseView');
+  assert.match(view, /hideHero/);
+  assert.match(view, /my-list-grid/);
+  assert.match(view, /contentCardHtml\(item, 'vod'\)/);
+  assert.doesNotMatch(view, /updateHeroBanner/);
+});
+
+test('QoL: player chrome gets onSeekBy and setTitleCard from setPlayerChromeTitle', () => {
+  assert.match(method('setupVideoTransportControls'), /onSeekBy: \(delta\) => this\.seekOverlayBy\(delta\)/);
+  assert.match(method('setPlayerChromeTitle'), /setTitleCard/);
+});
+
+test('QoL: M5 category subscribe is stored and cleared when the category route leaves', () => {
+  assert.match(main, /this\.pendingCategoryUnsubscribe = null/);
+  assert.match(method('openCategoryById'), /pendingCategoryUnsubscribe/);
+  const apply = method('applyRouteCategory');
+  assert.match(apply, /pendingCategoryRouteId = null/);
+  assert.match(apply, /pendingCategoryUnsubscribe/);
+});
+
+test('QoL: hero logo is wired from TMDB meta; index.html has no Welcome and SVG search', () => {
+  assert.match(main, /heroLogoUrl/);
+  assert.match(main, /heroLogo: qs\('#hero-logo'\)/);
+  assert.match(method('updateHeroBanner'), /heroLogo/);
+  assert.match(method('loadHeroTitleMeta'), /heroLogoUrl\(meta\)/);
+  const html = read(INDEX_HTML);
+  assert.match(html, /id="hero-logo"/);
+  assert.match(html, /id="hero-title"><\/h1>/);
+  assert.match(html, /id="hero-description"><\/p>/);
+  assert.doesNotMatch(html, />Welcome</);
+  assert.doesNotMatch(html, /🔍/);
+  assert.match(html, /id="search-toggle-btn"[^>]*>[\s\S]*?<svg/);
+  assert.match(html, /aria-label="Search"/);
+  assert.doesNotMatch(html, /Explore All/);
+  assert.match(main, />See all<\/button>/);
 });

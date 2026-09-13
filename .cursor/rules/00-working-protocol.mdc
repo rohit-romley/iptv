@@ -1,0 +1,36 @@
+---
+alwaysApply: true
+---
+# Working Protocol
+
+## Interpreting requests
+- Casual phrasing ("the player is broken again", "make search feel faster") is a bug report or goal, not a spec. Reproduce or measure first, then apply `AGENTS.md` → Process triage.
+- When the owner describes a problem or thinks out loud, the deliverable is an assessment; do not change code until asked.
+- Read the root `AGENTS.md`, the child `AGENTS.md` on the path to each file you touch, and `memory-bank/key-patterns.md` for the area before editing.
+
+## Anti-hallucination
+- Never state that a file, route, env var, npm script, or portal action exists without reading or running it in this session. The route table is `memory-bank/api-reference.md`; the env list is `memory-bank/configuration.md`; the scripts are `package.json`.
+- Write files through the edit tools, never through shell redirection or heredocs; the diff must be reviewable.
+- If a doc disagrees with the code, fix one deliberately and update the other in the same change; say which you chose.
+- Portal facts (token TTLs, single stream token, `JsHttpRequest=1-xml`, HTTP 206) come from `memory-bank/key-patterns.md`; do not "correct" them from general Stalker knowledge.
+
+## Secrets and boundaries
+- `.env`, `config.json`, `db/*.db`, `pentest/`, `packaging/windows-portable/app.env.local` are secrets or secret-adjacent: never print their values, paste them into docs, or commit them.
+- Never log or echo `STB_MAC`, `STB_SERIAL_NUMBER`, `STB_DEVICE_ID`, auth/stream tokens, or API keys.
+- Changes to `services/image-allowlist.js`, `services/remote-commands.js`, debug routes in `server.js`, or the Electron preload surface are security-boundary changes → ask first.
+
+## Servers and processes
+- Do not start `npm start` / `npm run dev:local` while another agent or the owner is running the stack; check `lsof -nP -iTCP:3000 -iTCP:3001 -iTCP:5173 -sTCP:LISTEN` first. Electron frequently owns `:3000`.
+- Anything that loads `server.js` (integration tests, ad-hoc scripts) must set `CATALOG_SYNC_ON_START=false VOD_WARM_CACHE=false` or it will talk to the live portal and keep the process alive.
+
+## Done checklist
+```
+- [ ] Baseline recorded before the change (npm run test:unit result)
+- [ ] Affected tests written/updated and run from a clean shell
+- [ ] Contract tests untouched (AGENTS.md → Testing)
+- [ ] UI changed → opened in a browser and observed, or exact steps given to the user
+- [ ] Owning AGENTS.md updated if contracts, routes, env vars, ownership, or commands changed; tests/unit/docs-contract.test.cjs green
+- [ ] memory-bank updated per 01-memory-bank-protocol.mdc
+- [ ] Temporary traces and debug endpoints removed
+- [ ] Left uncommitted unless asked
+```

@@ -1,0 +1,38 @@
+---
+alwaysApply: true
+---
+# iptv-proxy Cursor Rules
+
+Process rules only. Domain and architecture contracts live in the root `AGENTS.md` and its children (`services/AGENTS.md`, `src/AGENTS.md`, `electron/AGENTS.md`).
+
+## Precedence
+
+1. **Root `AGENTS.md` process triage** decides whether to ask, plan, or fix directly.
+2. **The nearest `AGENTS.md`** decides domain contracts.
+3. **These files** decide process: working protocol, memory bank, development style, testing, debugging, docs placement, browser testing.
+4. `CLAUDE.md` is a pointer; it has no rules of its own.
+
+**Rules from other scopes that do not apply here:**
+- The monorepo-level rules for Conductor Tasks (`conductor_tasks_workflow`, `conductor_task_management`, `cursor_dev_workflow`), Cursor10x memory, and the Ralph Wiggum loop describe MCP tools that are not part of this workspace's tool set. Use them only when the corresponding MCP namespace is actually available in the session; otherwise the memory bank in `memory-bank/` and the handover in chat are the record of work. Never invent task IDs or `add-task-note` calls.
+- The plugin rule `typescript-exhaustive-switch` has nothing to apply to: this repo is JavaScript only (`AGENTS.md` → Development Conventions).
+- The plugin rule `no-inline-imports` applies. The one deliberate exception is `electron/main.js` requiring `server.js` inside `startBackendServer` after it has set `PORT` / `DB_DIR`; do not add others without a comment saying why.
+
+Standing decisions: no commits/pushes/deploys unless asked; testing bar = affected suites from a clean shell (`env -i PATH="$PATH" HOME="$HOME" npm run test:unit`) + contract tests untouched; no lint or type-check exists, so review the diff by eye.
+
+## Keeping these rules current
+
+Checked by `tests/unit/docs-contract.test.cjs`: every backticked repo path in `.cursor/rules/*.mdc`, `CLAUDE.md`, every `AGENTS.md`, and `memory-bank/*.md` must exist. Write rules that name files, symbols, and tests; never counts, dates, or versions. If a rule describes *how the code works* rather than *how we work*, move it to the owning `AGENTS.md`.
+
+## Rule Files
+
+1. `00-working-protocol.mdc` — interpret requests, anti-hallucination, secrets, done checklist
+2. `01-memory-bank-protocol.mdc` — read order, update triggers, size and archive rules
+3. `02-development-style.mdc` — surgical changes, TDD for logic, reuse hierarchy, dependency decisions
+4. `03-testing-strategy.mdc` — `node:test` conventions, clean-shell runs, contract tests are boundaries
+5. `04-debugging.mdc` — logging convention, portal/token debugging sequence
+6. `05-documentation-management.mdc` — where documents may live; no new root markdown
+7. `06-browser-testing.mdc` — UI definition of done, local stack, browser tools
+
+## Maintenance
+
+Keep each file focused and short. Delete stale references instead of annotating them.

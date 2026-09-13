@@ -1,0 +1,23 @@
+---
+alwaysApply: true
+---
+# Documentation Management
+
+## Where documents live
+| Kind | Location |
+|---|---|
+| Binding contracts | root `AGENTS.md` and child `AGENTS.md` files |
+| Context, lessons, route/env/module reference | `memory-bank/` (see `01-memory-bank-protocol.mdc`) |
+| Design specs and implementation plans | `docs/superpowers/specs/`, `docs/superpowers/plans/` |
+| Agent briefs/reports for parallel work | `/tmp/`, never the repo |
+| User-facing setup | `README.md`, `DEPLOYMENT.md`, `SUBTITLE-SETUP.md`, `packaging/windows-portable/README-WINDOWS.txt` |
+
+## Rules
+- No new markdown at the repo root. The existing root notes (`CACHING-GUIDE.md`, `SERIES-HANDLING.md`, `TOKEN-REFRESH-FIX.md`, and siblings) are historical; do not extend them — put durable knowledge in `memory-bank/` and delete or update the root note if it now contradicts the code.
+- One fact, one place. If two docs would say the same thing, one of them points at the other.
+- Every doc statement names its source (`file`, `symbol`, `route`, `test`) in backticks so `tests/unit/docs-contract.test.cjs` can catch drift.
+- Do not write counts, dates (outside `memory-bank/key-patterns.md` history blocks), versions, or line numbers; point at the command that produces them.
+- Comments in code explain *why* (portal quirk, browser bug, contract); JSDoc on exported helpers in `services/` and `src/utils/`. No commented-out code.
+
+## Decision tree
+Changing behaviour a future agent must respect → `AGENTS.md`. Explaining how something works or why it was done → `memory-bank/`. Planning a multi-step change → `docs/superpowers/plans/`. Everything else → the chat handover.

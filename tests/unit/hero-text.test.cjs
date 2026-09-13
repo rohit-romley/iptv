@@ -52,3 +52,21 @@ test('heroMetaText uses ratingData.year when the item has none and the provider 
   assert.equal(heroMetaText(content, { rating: 'N/A' }), 'Sci-Fi');
   assert.equal(heroMetaText({ name: 'Nothing' }), 'Movie');
 });
+
+test('heroLogoUrl returns logo path or URL from meta, empty when missing', async () => {
+  const { heroLogoUrl } = await import('../../src/utils/hero-text.js');
+  const url = 'https://image.tmdb.org/t/p/w500/x.png';
+  assert.equal(heroLogoUrl({ logo: url }), url);
+  assert.equal(heroLogoUrl({ logoUrl: '/logos/foo.svg' }), '/logos/foo.svg');
+  assert.equal(heroLogoUrl({ logo_path: '/tmdb/logo.png' }), '/tmdb/logo.png');
+  assert.equal(heroLogoUrl({}), '');
+  assert.equal(heroLogoUrl(null), '');
+});
+
+test('heroPlaceholderVisible hides Welcome when no title, shows when title set', async () => {
+  const { heroPlaceholderVisible } = await import('../../src/utils/hero-text.js');
+  assert.equal(heroPlaceholderVisible(false), false);
+  assert.equal(heroPlaceholderVisible(true), true);
+  assert.equal(heroPlaceholderVisible('Dune'), true);
+  assert.equal(heroPlaceholderVisible(''), false);
+});

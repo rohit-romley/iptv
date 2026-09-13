@@ -12,7 +12,8 @@
    relative, no z-index of its own) so they paint above the static <video>
    (z-index 1) and below everything positioned with a higher z-index:
    #video-error-message 2001, .video-transport 2002, .player-spinner /
-   .player-flash 2003, .player-next-up 2004. Close/title live on the overlay
+   .player-flash 2003, .player-next-up / .player-pause-card 2004,
+   .player-help 2005. Close/title live on the overlay
    itself at 2001. pointer-events:none so they never take a click. Explicit
    top/left/right/bottom instead of `inset` (Chrome 56). */
 .video-overlay-player::before,
@@ -491,6 +492,130 @@
     transform: scale(1.03);
 }
 
+/* ---------------------------------------------------------------- */
+/* 10. Pause title card                                              */
+/* ---------------------------------------------------------------- */
+
+.player-pause-card {
+    position: absolute;
+    left: 2rem;
+    bottom: 7.5rem;
+    z-index: 2004;
+    max-width: 70%;
+    padding: 28px 32px 24px;
+    color: #fff;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0.18) 70%, rgba(0, 0, 0, 0));
+    text-shadow: 0 2px 16px rgba(0, 0, 0, 0.65);
+}
+
+.player-pause-card.is-visible {
+    opacity: 1;
+}
+
+.player-pause-card-title {
+    font-size: 2.4rem;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+}
+
+.player-pause-card-subtitle,
+.player-pause-card-remaining {
+    margin-top: 8px;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.82);
+}
+
+.player-pause-card-remaining {
+    font-variant-numeric: tabular-nums;
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.video-overlay.is-live .player-pause-card {
+    display: none;
+}
+
+/* ---------------------------------------------------------------- */
+/* 11. Keyboard help overlay                                         */
+/* ---------------------------------------------------------------- */
+
+.player-help {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2005;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.62);
+}
+
+.player-help.is-open {
+    display: flex;
+}
+
+.player-help[hidden] {
+    display: none;
+}
+
+.player-help-panel {
+    width: 100%;
+    max-width: 420px;
+    margin: 0 1.5rem;
+    padding: 22px 24px 18px;
+    color: #fff;
+    background: rgba(24, 24, 24, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+}
+
+.player-help-title {
+    margin: 0 0 14px;
+    font-size: 1.05rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.player-help-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.player-help-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.9rem;
+}
+
+.player-help-keys {
+    margin-right: 16px;
+    padding: 3px 8px;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+.player-help-action {
+    color: var(--text-dim, #b3b3b3);
+    font-weight: 600;
+}
+
 @media (max-width: 768px) {
     .player-flash {
         width: 72px;
@@ -516,6 +641,17 @@
         width: 280px;
         max-width: calc(100% - 2rem);
         padding: 12px 14px;
+    }
+
+    .player-pause-card {
+        left: 1rem;
+        bottom: 6.5rem;
+        max-width: calc(100% - 2rem);
+        padding: 20px 18px 16px;
+    }
+
+    .player-pause-card-title {
+        font-size: 1.7rem;
     }
 }
 

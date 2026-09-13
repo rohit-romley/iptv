@@ -52,8 +52,11 @@ test('My List view count and tiles update immediately after a remove', async () 
   const before = buildMyListView(twoItems);
   assert.equal(before.statusText, '2 in My List');
   assert.equal(before.items.length, 2);
+  assert.equal(before.layout, 'grid');
+  assert.equal(before.hideHero, true);
   assert.equal(before.row.id, 'my-list');
   assert.equal(before.row.title, 'My List');
+  assert.equal(before.row.layout, 'grid');
   assert.deepEqual(before.items.map((item) => item.id), ['1001', '1003']);
 
   const after = buildMyListView(twoItems.filter((item) => String(item.id) !== '1001'));
@@ -70,6 +73,8 @@ test('empty My List view reports empty status and no row', async () => {
   const view = buildMyListView([]);
   assert.equal(view.statusText, 'My List is empty');
   assert.equal(view.items.length, 0);
+  assert.equal(view.layout, 'empty');
+  assert.equal(view.hideHero, true);
   assert.equal(view.row, null);
   assert.deepEqual(view.groups, {});
 });

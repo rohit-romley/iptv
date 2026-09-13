@@ -7,28 +7,14 @@
  */
 
 import { COMPLETE_RATIO, isInProgressPlayback } from './watch-status.js';
+import { parseDisplayTitle } from './display-title.js';
 
-const LANGUAGE_TAGS = [
-  'english', 'spanish', 'french', 'german', 'italian', 'portuguese',
-  'hindi', 'russian', 'arabic', 'korean', 'japanese', 'chinese',
-  'mandarin', 'cantonese', 'turkish', 'polish', 'dutch', 'swedish',
-  'norwegian', 'danish', 'finnish', 'greek', 'hebrew', 'thai',
-  'vietnamese', 'indonesian', 'malay', 'ukrainian', 'romanian',
-  'hungarian', 'czech', 'slovak', 'latin', 'urdu', 'punjabi',
-  'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'marathi', 'gujarati'
-];
-const QUALITY_TAGS = ['4k', 'uhd', 'hd', '1080p', '720p', 'hdr', 'cam'];
-const TRAILING_TAG_RE = /\s*[(\[]\s*([A-Za-z0-9]+)\s*[)\]]\s*$/;
 const TRAILING_DATE_RE = /\s*[.\-–—:|]?\s*\d{4}-\d{2}-\d{2}\s*$/;
 
 function toNumber(value) {
   if (value == null || value === '') return NaN;
   const n = Number(value);
   return Number.isFinite(n) ? n : NaN;
-}
-
-function capitalise(word) {
-  return word ? word.charAt(0).toUpperCase() + word.slice(1) : '';
 }
 
 function seasonNumberOf(season) {
@@ -106,28 +92,16 @@ export function buildMetaLine(input) {
 }
 
 /**
- * Split trailing portal tags off a title: 'Dune (Hindi) (4K)' →
- * { title: 'Dune', language: 'Hindi', quality: '4K' }. Only known language /
- * quality words are treated as tags; '(2021)' stays part of the title.
+ * Same parser as tiles (`parseDisplayTitle`), mapped to the older
+ * `{ title, language, quality }` shape (empty string when a field is absent).
  */
 export function parseTitleTags(name) {
-  let title = name == null ? '' : String(name).trim();
-  let language = '';
-  let quality = '';
-  for (;;) {
-    const match = title.match(TRAILING_TAG_RE);
-    if (!match) break;
-    const tag = match[1].toLowerCase();
-    if (QUALITY_TAGS.includes(tag)) {
-      if (!quality) quality = tag.toUpperCase();
-    } else if (LANGUAGE_TAGS.includes(tag)) {
-      if (!language) language = capitalise(tag);
-    } else {
-      break;
-    }
-    title = title.slice(0, match.index).trim();
-  }
-  return { title, language, quality };
+  const parsed = parseDisplayTitle(name);
+  return {
+    title: parsed.title,
+    language: parsed.language || '',
+    quality: parsed.quality || ''
+  };
 }
 
 /** Whole-number percentage watched (0..100), 0 when unknown. */

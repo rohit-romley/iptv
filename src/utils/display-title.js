@@ -40,7 +40,8 @@ const QUALITIES = {
   '1080p': 'HD',
   '720p': 'HD',
   cam: 'CAM',
-  hdcam: 'CAM'
+  hdcam: 'CAM',
+  hdr: 'HDR'
 };
 
 /** Tokens inside a tag that carry no information of their own ("Hindi Dubbed"). */

@@ -234,6 +234,62 @@ test('resolveVolumeTarget clamps to [0, 1], steps on a clean grid and treats mut
   assert.equal(resolveVolumeTarget(NaN, 0.1), 0.1);
 });
 
+test('digits 0–9 seek to percent on open VOD player; live and typing stay none', async () => {
+  const { resolveKeyboardShortcut } = await import('../../src/utils/keyboard-shortcuts.js');
+  const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };
+
+  const one = resolveKeyboardShortcut(keyEvent('1'), ui);
+  assert.equal(one.type, 'seek-percent');
+  assert.equal(one.percent, 10);
+  assert.equal(one.preventDefault, true);
+
+  const zero = resolveKeyboardShortcut(keyEvent('0'), ui);
+  assert.equal(zero.type, 'seek-percent');
+  assert.equal(zero.percent, 0);
+  assert.equal(zero.preventDefault, true);
+
+  const nine = resolveKeyboardShortcut(keyEvent('9'), ui);
+  assert.equal(nine.type, 'seek-percent');
+  assert.equal(nine.percent, 90);
+  assert.equal(nine.preventDefault, true);
+
+  const typing = resolveKeyboardShortcut(keyEvent('5', searchInputTarget()), ui);
+  assert.equal(typing.type, 'none');
+
+  const live = resolveKeyboardShortcut(keyEvent('3'), { ...ui, isLive: true });
+  assert.equal(live.type, 'none');
+
+  const closed = resolveKeyboardShortcut(keyEvent('2'), { ...ui, playerOpen: false });
+  assert.equal(closed.type, 'none');
+});
+
+test('N requests next episode on open VOD player; live and closed stay none', async () => {
+  const { resolveKeyboardShortcut } = await import('../../src/utils/keyboard-shortcuts.js');
+  const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };
+
+  for (const key of ['n', 'N']) {
+    const action = resolveKeyboardShortcut(keyEvent(key), ui);
+    assert.equal(action.type, 'next-episode');
+    assert.equal(action.preventDefault, true);
+  }
+
+  assert.equal(resolveKeyboardShortcut(keyEvent('n'), { ...ui, isLive: true }).type, 'none');
+  assert.equal(resolveKeyboardShortcut(keyEvent('N'), { ...ui, playerOpen: false }).type, 'none');
+  assert.equal(resolveKeyboardShortcut(keyEvent('n', searchInputTarget()), ui).type, 'none');
+});
+
+test('? toggles help only when player is open', async () => {
+  const { resolveKeyboardShortcut } = await import('../../src/utils/keyboard-shortcuts.js');
+  const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };
+
+  const help = resolveKeyboardShortcut(keyEvent('?'), ui);
+  assert.equal(help.type, 'toggle-help');
+  assert.equal(help.preventDefault, true);
+
+  assert.equal(resolveKeyboardShortcut(keyEvent('?'), { ...ui, playerOpen: false }).type, 'none');
+  assert.equal(resolveKeyboardShortcut(keyEvent('?', searchInputTarget()), ui).type, 'none');
+});
+
 test('K toggles play/pause and J/L seek ±10 s on the open player; J/L never seek live', async () => {
   const { resolveKeyboardShortcut, SEEK_SECONDS } = await import('../../src/utils/keyboard-shortcuts.js');
   const ui = { playerOpen: true, detailOpen: false, searchOpen: false, isLive: false };

@@ -5,6 +5,16 @@
 
 import { logger } from '../utils/logger.js';
 import { apiService } from './api.js';
+import { escapeHtml } from '../utils/dom.js';
+
+const SUBTITLE_SIZE_KEY = 'iptv_subtitle_size';
+const SUBTITLE_BG_KEY = 'iptv_subtitle_bg';
+const SUBTITLE_SIZE_VALUES = ['small', 'medium', 'large'];
+const SUBTITLE_SIZE_REM = {
+  small: '1rem',
+  medium: '1.25rem',
+  large: '1.5rem'
+};
 
 class SubtitleManager {
   constructor() {
@@ -12,9 +22,94 @@ class SubtitleManager {
     this.currentCacheId = null;
     this.offsetMs = 0;
     this.preferredLanguage = localStorage.getItem('subtitleLang') || 'en';
+    this.subtitleSize = this.readStoredSubtitleSize();
+    this.subtitleBgEnabled = this.readStoredSubtitleBg();
     this.currentContent = null;
     this.isSearching = false;
     this.isLoading = false;
+  }
+
+  readStoredSubtitleSize() {
+    const stored = localStorage.getItem(SUBTITLE_SIZE_KEY);
+    return SUBTITLE_SIZE_VALUES.includes(stored) ? stored : 'medium';
+  }
+
+  readStoredSubtitleBg() {
+    const stored = localStorage.getItem(SUBTITLE_BG_KEY);
+    if (stored === '0') return false;
+    if (stored === '1') return true;
+    return true;
+  }
+
+  applySubtitleAppearance() {
+    const sizeRem = SUBTITLE_SIZE_REM[this.subtitleSize] || SUBTITLE_SIZE_REM.medium;
+    const cueBg = this.subtitleBgEnabled ? 'rgba(0, 0, 0, 0.65)' : 'transparent';
+    const targets = [document.documentElement];
+    const videoOverlay = document.getElementById('video-overlay');
+    if (videoOverlay) {
+      targets.push(videoOverlay);
+    }
+    for (const target of targets) {
+      target.style.setProperty('--cue-size', sizeRem);
+      target.style.setProperty('--cue-bg', cueBg);
+    }
+  }
+
+  setSubtitleSize(size) {
+    const next = SUBTITLE_SIZE_VALUES.includes(size) ? size : 'medium';
+    this.subtitleSize = next;
+    localStorage.setItem(SUBTITLE_SIZE_KEY, next);
+    this.applySubtitleAppearance();
+    logger.info('Subtitle size changed', { size: next }, 'SUBTITLE');
+  }
+
+  setSubtitleBackground(enabled) {
+    this.subtitleBgEnabled = Boolean(enabled);
+    localStorage.setItem(SUBTITLE_BG_KEY, this.subtitleBgEnabled ? '1' : '0');
+    this.applySubtitleAppearance();
+    logger.info('Subtitle background changed', { enabled: this.subtitleBgEnabled }, 'SUBTITLE');
+  }
+
+  syncAppearanceControls() {
+    if (this.elements.subtitleSize) {
+      this.elements.subtitleSize.value = this.subtitleSize;
+    }
+    if (this.elements.subtitleBg) {
+      this.elements.subtitleBg.checked = this.subtitleBgEnabled;
+    }
+  }
+
+  ensureAppearanceControls() {
+    const modal = this.elements.subtitleModal;
+    if (!modal) return;
+
+    let sizeSelect = modal.querySelector('#subtitle-size');
+    let bgCheckbox = modal.querySelector('#subtitle-bg');
+
+    if (!sizeSelect || !bgCheckbox) {
+      const modalControls = modal.querySelector('.modal-controls');
+      if (!modalControls) return;
+
+      const row = document.createElement('div');
+      row.className = 'modal-controls subtitle-appearance';
+      row.innerHTML = `
+        <select id="subtitle-size" class="language-select" aria-label="Subtitle size">
+          <option value="small">Small</option>
+          <option value="medium">Medium</option>
+          <option value="large">Large</option>
+        </select>
+        <label class="subtitle-bg-toggle">
+          <input type="checkbox" id="subtitle-bg" checked>
+          Background behind text
+        </label>
+      `;
+      modalControls.insertAdjacentElement('afterend', row);
+      sizeSelect = row.querySelector('#subtitle-size');
+      bgCheckbox = row.querySelector('#subtitle-bg');
+    }
+
+    this.elements.subtitleSize = sizeSelect;
+    this.elements.subtitleBg = bgCheckbox;
   }
 
   /**
@@ -22,6 +117,9 @@ class SubtitleManager {
    */
   init(elements) {
     this.elements = elements;
+    this.ensureAppearanceControls();
+    this.applySubtitleAppearance();
+    this.syncAppearanceControls();
     this.attachEventListeners();
     logger.info('Subtitle manager initialized', {}, 'SUBTITLE');
   }
@@ -41,6 +139,18 @@ class SubtitleManager {
         this.preferredLanguage = e.target.value;
         localStorage.setItem('subtitleLang', this.preferredLanguage);
         logger.info('Language preference changed', { language: this.preferredLanguage }, 'SUBTITLE');
+      });
+    }
+
+    if (this.elements.subtitleSize) {
+      this.elements.subtitleSize.addEventListener('change', (e) => {
+        this.setSubtitleSize(e.target.value);
+      });
+    }
+
+    if (this.elements.subtitleBg) {
+      this.elements.subtitleBg.addEventListener('change', (e) => {
+        this.setSubtitleBackground(e.target.checked);
       });
     }
 
@@ -138,6 +248,9 @@ class SubtitleManager {
     if (this.elements.subtitleLanguage) {
       this.elements.subtitleLanguage.value = this.preferredLanguage;
     }
+
+    this.syncAppearanceControls();
+    this.applySubtitleAppearance();
 
     // Reset sync offset display (but keep the actual offset)
     if (this.elements.syncOffset) {
@@ -275,18 +388,21 @@ class SubtitleManager {
     // Each result may have its own cached property, or fall back to the overall cached flag
     const resultsHtml = results.map(result => {
       const isCached = result.cached === true || (cached && !result.downloadCount);
+      const safeRelease = escapeHtml(result.release || 'Unknown release');
+      const safeFileId = escapeHtml(String(result.fileId ?? ''));
+      const fpsLabel = result.fps != null && result.fps !== '' ? escapeHtml(String(result.fps)) : '';
       return `
-      <div class="subtitle-result${isCached ? ' subtitle-result-cached' : ''}" data-file-id="${result.fileId}">
+      <div class="subtitle-result${isCached ? ' subtitle-result-cached' : ''}" data-file-id="${safeFileId}">
         <div class="subtitle-result-info">
-          <div class="subtitle-result-name">${result.release || 'Unknown release'}</div>
+          <div class="subtitle-result-name">${safeRelease}</div>
           <div class="subtitle-result-meta">
             ${result.downloadCount ? `👥 ${result.downloadCount.toLocaleString()} downloads` : ''}
             ${result.hearingImpaired ? ' • 👂 SDH/CC' : ''}
-            ${result.fps ? ` • ${result.fps} FPS` : ''}
+            ${fpsLabel ? ` • ${fpsLabel} FPS` : ''}
             ${isCached ? ' • 💾 Cached' : ''}
           </div>
         </div>
-        <button class="subtitle-result-load" data-file-id="${result.fileId}" data-release="${result.release || ''}">
+        <button class="subtitle-result-load" data-file-id="${safeFileId}" data-release="${safeRelease}">
           ${isCached ? 'Load' : 'Load'}
         </button>
       </div>
@@ -572,7 +688,7 @@ class SubtitleManager {
     this.elements.subtitleResults.innerHTML = `
       <div class="subtitle-loading">
         <div class="spinner"></div>
-        <p>${message}</p>
+        <p>${escapeHtml(message)}</p>
       </div>
     `;
   }
@@ -584,7 +700,7 @@ class SubtitleManager {
     if (!this.elements.subtitleResults) return;
     this.elements.subtitleResults.innerHTML = `
       <div class="subtitle-error">
-        <p>❌ ${message}</p>
+        <p>❌ ${escapeHtml(message)}</p>
       </div>
     `;
   }

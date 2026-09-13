@@ -457,6 +457,28 @@ test('D-11: non-fatal 403s while the refresh is in flight neither reject the wai
   assert.equal(settled(), 'resolved');
 });
 
+test('C1: cancelPendingManifestWait rejects the manifest wait with LOAD_SUPERSEDED', async () => {
+  const record = newRecord();
+  const { VideoPlayer, errors } = await loadVideoPlayerClass(record);
+  const player = new VideoPlayer();
+  const HlsCtor = makeFakeHlsClass(record);
+  const hls = new HlsCtor();
+  const wait = player.waitForInitialManifest(hls);
+  let state = 'pending';
+  let outcome = null;
+  wait.then(() => { state = 'resolved'; }, (error) => { state = 'rejected'; outcome = error; });
+  await flush();
+  player.cancelPendingManifestWait(hls);
+  await assert.rejects(wait, (error) => {
+    assert.equal(error.name, 'PlaybackError');
+    assert.equal(error.code, errors.PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED);
+    assert.match(error.message, /session replaced/);
+    return true;
+  });
+  assert.equal(state, 'rejected');
+  assert.equal(outcome.code, errors.PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED);
+});
+
 test('D-11: a superseded loadSource is cancelled silently — its timeout never fires a late rejection', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   installClock(t);
@@ -477,23 +499,28 @@ test('D-11: a superseded loadSource is cancelled silently — its timeout never 
   const second = first.player.loadSource(video2, '/vod/999', {});
   second.then(() => { secondState = 'resolved'; }, () => { secondState = 'rejected'; });
   await flush();
+  await flush();
   const hls2 = record.instances[record.instances.length - 1];
   assert.notEqual(hls2, first.hls);
   assert.equal(first.hls.destroyed, true);
+  assert.equal(first.settled(), 'rejected', 'superseded loadSource must settle so callers can unlock');
+  assert.equal(first.outcome().code, first.errors.PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED);
+  assert.equal(record.errorEl.hidden, true, 'LOAD_SUPERSEDED must not show an error pill');
 
   // 42 s later: old manifest timer (47 s) and old refresh timer (10 s) have
   // both elapsed; the new manifest timer (42 s) has not.
   t.mock.timers.tick(42_000);
   await flush();
   await flush();
-  assert.equal(first.settled(), 'pending', 'the replaced wait must never surface a late error toast');
+  assert.equal(first.settled(), 'rejected', 'the replaced wait must never surface a late error toast');
+  assert.equal(first.outcome().code, first.errors.PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED);
+  assert.equal(record.errorEl.hidden, true);
   assert.equal(first.hls.startLoadCalls, 0, 'stale refresh continuation must not touch the old instance');
   assert.equal(secondState, 'pending', 'the new wait is unaffected by the old timer');
 
   hls2.trigger(HLS_EVENTS.MANIFEST_PARSED, {});
   await second;
   assert.equal(secondState, 'resolved');
-  assert.equal(first.settled(), 'pending');
 });
 
 test('D-11: a fatal 403 inside the settle window (recheck scheduled) keeps waiting and recovers when the recheck refreshes', async (t) => {

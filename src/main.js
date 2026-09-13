@@ -33,12 +33,12 @@ import {
   visibleHomeGroups
 } from './utils/home-rows.js';
 import { applyLiveRowsPlan, enterLiveTab, planLiveRowsAppend } from './utils/live-paging.js';
-import { createHeroRenderGuard, heroDescriptionText, heroMetaText } from './utils/hero-text.js';
+import { createHeroRenderGuard, heroDescriptionText, heroMetaText, heroLogoUrl } from './utils/hero-text.js';
 import { apiService } from './services/api.js';
 import { imageProxyService } from './services/image-proxy.js';
 import { ratingService } from './services/rating-service.js';
 import { VideoPlayer } from './services/video-player.js';
-import { PLAYBACK_MODES, isStreamFailure } from './services/playback-errors.js';
+import { PLAYBACK_MODES, PLAYBACK_ERROR_CODES, isStreamFailure } from './services/playback-errors.js';
 import { swiperManager } from './utils/swiper-manager.js';
 import { subtitleManager } from './services/subtitle-manager.js';
 import { copyToClipboard, qs, qsa, debounce } from './utils/dom.js';
@@ -108,6 +108,7 @@ import {
   pushRecentSearch,
   clearRecentSearches
 } from './utils/search-results.js';
+import { createHoverCard } from './ui/hover-card.js';
 import { createPlayerChrome } from './ui/player-chrome.js';
 import { createRouter, parseRoute } from './ui/router.js';
 import { initScrollSolidNav, createCategoriesDropdown } from './ui/nav.js';
@@ -238,6 +239,7 @@ class IPTVApp {
     // QA D-3: #/category/<id> deep link that arrived before the categories,
     // and the category whose grid is on screen (vodBrowseLayout === 'grid').
     this.pendingCategoryRouteId = null;
+    this.pendingCategoryUnsubscribe = null;
     this.currentGridCategoryId = null;
     // QA D-6: the My List entry removed last, for the modal toast's Undo.
     this.lastMyListRemoval = null;
@@ -271,6 +273,18 @@ class IPTVApp {
 
       // Setup event listeners
       this.setupEventListeners();
+
+      document.body.classList.add('has-hover-card');
+      this.hoverCard = createHoverCard({
+        root: document.body,
+        delayMs: 400,
+        canHover: () => window.matchMedia && window.matchMedia('(hover: hover)').matches,
+        onPlay: ({ id }) => { const item = this.findRenderedItem(id, 'vod'); if (item) this.handleVodItemClick(item); },
+        onList: ({ id }) => { const item = this.findRenderedItem(id, 'vod'); if (item) this.toggleMyList(item, 'vod'); },
+        onInfo: ({ id }) => { const item = this.findRenderedItem(id, 'vod'); if (item) this.openDetailOverlay(item, 'vod'); },
+        onRemove: ({ id }) => { const item = this.findRenderedItem(id, 'vod'); if (item) this.removeFromContinueWatching(item); }
+      });
+      this.hoverCard.attach(this.elements.contentRows);
 
       // Netflix-style title detail modal (More Info / tile click)
       this.setupDetailModal();
@@ -359,6 +373,7 @@ class IPTVApp {
       heroVideo: qs('#hero-video'),
       heroBackdrop: qs('#hero-backdrop'),
       heroTitle: qs('#hero-title'),
+      heroLogo: qs('#hero-logo'),
       heroMeta: qs('#hero-meta'),
       heroGenres: qs('#hero-genres'),
       heroDescription: qs('#hero-description'),
@@ -670,6 +685,11 @@ class IPTVApp {
       this.openCategoryById(id);
       return;
     }
+    this.pendingCategoryRouteId = null;
+    if (typeof this.pendingCategoryUnsubscribe === 'function') {
+      this.pendingCategoryUnsubscribe();
+      this.pendingCategoryUnsubscribe = null;
+    }
     if (this.vodBrowseLayout === 'grid') {
       this.applyRouteTab(this.currentRouteTab());
     }
@@ -684,6 +704,10 @@ class IPTVApp {
    */
   openCategoryById(id) {
     const key = String(id);
+    if (typeof this.pendingCategoryUnsubscribe === 'function') {
+      this.pendingCategoryUnsubscribe();
+      this.pendingCategoryUnsubscribe = null;
+    }
     const categories = store.getState().vodCategories || [];
     const category = categories.find((entry) => entry && String(entry.id) === key);
     if (category) {
@@ -703,9 +727,11 @@ class IPTVApp {
       const list = (state && state.vodCategories) || store.getState().vodCategories || [];
       if (!list.length) return;
       unsubscribe();
+      this.pendingCategoryUnsubscribe = null;
       if (this.pendingCategoryRouteId !== key) return;
       this.openCategoryById(key);
     });
+    this.pendingCategoryUnsubscribe = unsubscribe;
   }
 
   /**
@@ -1168,6 +1194,11 @@ class IPTVApp {
     if (this.elements.videoPlayerTitle) {
       this.elements.videoPlayerTitle.textContent = label || '';
     }
+    this.playerChrome?.setTitleCard({
+      title: label || '',
+      subtitle: this.currentPlaybackItem?.subtitle || '',
+      remaining: ''
+    });
   }
 
   /**
@@ -1533,6 +1564,7 @@ class IPTVApp {
       this.videoPlayer.pause();
       this.videoPlayer.destroy();
     }
+    this.positionPersistLocked = false;
 
     this.updatePlaybackModeState(PLAYBACK_MODES.FALLBACK, { reason: 'overlay_closed' });
     this.transportSeeking = false;
@@ -1609,6 +1641,7 @@ class IPTVApp {
         onTogglePlay: () => this.toggleOverlayPlayback(),
         onToggleFullscreen: () => this.toggleVideoFullscreen(),
         onNextEpisode: () => this.playNextEpisode(),
+        onSeekBy: (delta) => this.seekOverlayBy(delta),
         formatTime: formatPlaybackTime
       });
     }
@@ -1943,6 +1976,10 @@ class IPTVApp {
 
     if (this.elements.heroTitle) {
       this.elements.heroTitle.textContent = name;
+      this.elements.heroTitle.hidden = false;
+    }
+    if (this.elements.heroLogo) {
+      this.elements.heroLogo.hidden = true;
     }
     if (this.elements.heroDescription) {
       this.elements.heroDescription.textContent = this.heroDescriptionText(content, type);
@@ -2033,6 +2070,16 @@ class IPTVApp {
 
       if (meta.backdrop) {
         this.swapHeroBackdrop(meta.backdrop, renderToken);
+      }
+      const logoUrl = heroLogoUrl(meta);
+      if (logoUrl && this.elements.heroLogo) {
+        const alreadyProxied = String(logoUrl).includes('/api/image');
+        this.elements.heroLogo.src = alreadyProxied ? logoUrl : imageProxyService.getProxyUrl(logoUrl);
+        this.elements.heroLogo.hidden = false;
+        if (this.elements.heroTitle) this.elements.heroTitle.hidden = true;
+      } else {
+        if (this.elements.heroLogo) this.elements.heroLogo.hidden = true;
+        if (this.elements.heroTitle) this.elements.heroTitle.hidden = false;
       }
       this.renderHeroMetaLine({
         year: meta.year || content.year,
@@ -2526,6 +2573,7 @@ class IPTVApp {
     if (type === 'vod') {
       this.hydrateCachedRatings();
     }
+    this.hoverCard?.attach(this.elements.contentRows);
   }
 
   renderContentGrid(category, movies, type) {
@@ -2658,6 +2706,7 @@ class IPTVApp {
     if (type === 'vod') {
       this.hydrateCachedRatings();
     }
+    this.hoverCard?.attach(this.elements.contentRows);
   }
 
   async handleVodSortChange(category, sortby) {
@@ -2803,6 +2852,9 @@ class IPTVApp {
         this.elements.statusText.textContent = `Live · ${channel.name}`;
       }
     } catch (error) {
+      if (error && (error.code === PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED || error.code === 'LOAD_SUPERSEDED')) {
+        return;
+      }
       logger.ui.error('Failed to play channel', {
         channel: channel.name,
         error: error.message
@@ -3191,6 +3243,9 @@ class IPTVApp {
         episode: episode.name
       });
     } catch (error) {
+      if (error && (error.code === PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED || error.code === 'LOAD_SUPERSEDED')) {
+        return;
+      }
       const errorMsg = error.message || error.details || String(error);
       logger.ui.error('Failed to play episode', {
         series: series.name,
@@ -3274,6 +3329,9 @@ class IPTVApp {
       });
       return true;
     } catch (error) {
+      if (error && (error.code === PLAYBACK_ERROR_CODES.LOAD_SUPERSEDED || error.code === 'LOAD_SUPERSEDED')) {
+        return false;
+      }
       const errorMsg = error.message || error.details || String(error);
       logger.ui.error('Failed to play VOD content', {
         movie: movie.name,
@@ -4888,9 +4946,9 @@ class IPTVApp {
     if (this.elements.statusText) {
       this.elements.statusText.textContent = view.statusText;
     }
+    this.setHeroVisible(!view.hideHero);
     if (!view.items || view.items.length === 0) {
       // Netflix: an empty list is just the message — no stale hero above it.
-      this.setHeroVisible(false);
       this.currentContentGroups = {};
       swiperManager.destroyAll();
       if (this.elements.contentRows) {
@@ -4907,12 +4965,28 @@ class IPTVApp {
           this.handleCategoryTab('all');
         });
       }
+      this.hoverCard?.attach(this.elements.contentRows);
       return;
     }
-    this.setHeroVisible(true);
-    this.updateHeroBanner(view.items[0], 'vod');
-    this.renderContentRows(view.groups, 'vod');
-    setTimeout(() => swiperManager.initializeSwipers(), 100);
+    const cards = view.items.map((item) => this.contentCardHtml(item, 'vod')).join('');
+    this.currentContentGroups = view.groups;
+    this.lastPaintedGridMovies = view.items;
+    swiperManager.destroyAll();
+    if (this.elements.contentRows) {
+      this.elements.contentRows.innerHTML = `
+        <div class="content-grid my-list-grid">
+          <div class="content-grid-header"><div class="content-grid-title">My List</div></div>
+          <div class="content-grid-items">${cards}</div>
+        </div>`;
+      qsa('.content-card[data-id]').forEach(card => {
+        card.addEventListener('click', async (event) => {
+          const resolveItem = () => view.items.find((row) => String(row.id) === String(card.dataset.id))
+            || this.findRenderedItem(card.dataset.id, 'vod');
+          await this.handleContentCardClick(event, card, 'vod', resolveItem);
+        });
+      });
+    }
+    this.hoverCard?.attach(this.elements.contentRows);
   }
 
   applyMyListHomeRow(view) {
@@ -4986,6 +5060,7 @@ class IPTVApp {
    */
   openDetailOverlay(item, type = 'vod') {
     if (!item) return;
+    this.hoverCard?.hide();
     if (type === 'live') {
       this.playChannel(item);
       return;
@@ -5860,6 +5935,12 @@ class IPTVApp {
       if (this.handleSearchOverlayKeydown(event)) return;
     }
 
+    if (isEscapeKey && this.playerChrome && this.playerChrome.isHelpOpen && this.playerChrome.isHelpOpen()) {
+      event.preventDefault?.();
+      this.playerChrome.hideHelp();
+      return;
+    }
+
     const action = resolveKeyboardShortcut(event, {
       playerOpen,
       detailOpen,
@@ -5910,6 +5991,21 @@ class IPTVApp {
       case 'seek':
         this.seekOverlayBy(action.delta);
         break;
+      case 'seek-percent': {
+        if (this.isLivePlayback()) break;
+        const duration = Number(this.videoPlayer.getDuration() || 0);
+        if (duration > 0) {
+          this.videoPlayer.seek(duration * (Number(action.percent) || 0) / 100);
+          this.syncVideoTransport();
+        }
+        break;
+      }
+      case 'next-episode':
+        this.playNextEpisode();
+        break;
+      case 'toggle-help':
+        this.playerChrome?.toggleHelp();
+        break;
       default:
         break;
     }
@@ -5941,10 +6037,12 @@ class IPTVApp {
 
   // Utility methods
   escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   showHttpsWarning() {

@@ -1,0 +1,21 @@
+---
+alwaysApply: true
+---
+# Debugging and Logging
+
+## Logging convention
+- Server: `console.log/warn/error` with a bracketed prefix that names the subsystem (`[AUTH]`, `[VOD]`, `[VOD CACHE]`, `[VOD NATIVE]`, `[CATALOG SYNC]`, `[SUBTITLES API]`, `[MAIN]` in Electron). Keep these; they are how the owner reads a session.
+- Client: `src/utils/logger.js` (categories, timers, persists only recent WARN+ entries). TV receivers post to `/api/tv-debug/log` only when `CONFIG.FEATURES.ENABLE_TV_DEBUG_LOG` is on.
+- Temporary traces added while debugging are removed before handover. Never log tokens, device identifiers, API keys, request bodies, or full portal payloads.
+
+## Debugging sequence
+1. Reproduce with the smallest surface: `curl -m 10` against Express directly (`/health`, then the failing route with the same query the UI sends) before touching the frontend.
+2. Check which process owns the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`); a stale Vite or the Electron app on `:3000` explains most "works in one tab, not the other" reports.
+3. Playback failures: read `memory-bank/key-patterns.md` on the single stream token before anything else. A VOD play that stalls right after a live channel is the token model, not the player. `X-Cache` and `[VOD CACHE]` lines tell you whether a request hit the portal.
+4. Ratings / metadata: confirm keys are present in `.env` (`OMDB_API_KEY`, `TMDB_API_KEY` / `TMDB_READ_TOKEN`) and check `db/ratings.db` / `db/meta.db` rows before blaming the matcher.
+5. Portal 429 or slow responses: the scheduler (`services/portal-scheduler.js`) is intentional; do not lower the spacing to make a test fast.
+
+## Error handling protocol
+- Server routes return JSON errors with a status; typed errors carry `err.code` (`PIN_REQUIRED`, `TmdbUnavailableError`) and are mapped in the route, not swallowed.
+- Frontend playback errors go through `src/services/playback-errors.js` and surface as a toast or the player error pill (`showPlayerError`); never leave a black player with no message.
+- Do not add new debug endpoints to `server.js`; `GET /debug/token` and `GET /api/debug/stalker-subtitles` already exist and are documented in `memory-bank/api-reference.md`.

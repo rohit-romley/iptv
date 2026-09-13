@@ -16,7 +16,14 @@ VOD movie or episode stream proxy.
 - Optional: `?pin=0000` for adult content (player always sends this; server also defaults to `0000`)
 - Uses file-list workaround (not `vod/create_link`)
 - Tokenised URL served from `services/vod-link-cache.js` (200 s TTL, keyed by id+pin, in-flight dedupe). `?_refresh=<ts>` bypasses the URL cache and mints a fresh token (used by the player after a 403)
-- Proxies HLS manifest with relative URL rewriting
+- Upstream fetch goes through `services/vod-manifest-fetch.js`: per-attempt timeout (`VOD_UPSTREAM_TIMEOUT_MS`, 8 s); 401/403/timeout/network error → cached URL dropped, token re-minted, one in-request retry (log `[VOD] upstream 403|timeout → re-minting token and retrying`, `Proxying … (attempt 2)`); 404/5xx forwarded as-is; a second timeout → `504 VOD stream timed out upstream`
+- Every stream-token assignment goes through `setStreamToken(token, source)` which drops all cached VOD URLs when the value changes (live `create_link` included)
+- Proxies HLS manifest with relative URL rewriting (base derived from the URL actually fetched)
+
+### `GET /vod-native/:id.m3u8`
+TV-native VOD manifest for players that choke on master playlists with sidecar subtitle renditions (older Samsung).
+- Same query as `/vod/:id` (`season_id`, `episode_id`, `pin`, `_refresh`), same `fetchVodManifest` path (cache, timeout, in-request token retry; log prefix `[VOD NATIVE]`)
+- Strips subtitle rendition entries from the master playlist before rewriting; non-OK upstream → same status with `VOD stream unavailable`
 
 ## Playlist Endpoints
 
@@ -87,13 +94,33 @@ Playable personalized Home rows from browser watch history.
 - Registered before `/api/vod/:categoryId`
 - `409` not used; empty history still returns trending/most-watched ∩ catalog when available
 
+### `GET /api/vod/item/:id`
+Portal-shaped VOD item from the local catalog log (`db/catalog.db`), no portal call. Used by the frontend to resolve deep links (`#/…?title=<id>`) when the title is not in any loaded row.
+- Returns `200 { found: true, item: { id, name, screenshot_uri, logo, year, category_id, category_name, director, actors, kind: 'movie'|'series'|null, tmdb_id, added } }`, `404 { found: false }`, `400` for non-numeric ids
+- `Cache-Control: private, max-age=300`
+- Registered before `/api/vod/:categoryId` (`services/vod-item.js`)
+
+### `GET /api/vod/:id/meta`
+TMDB title metadata for the detail modal / hero (`services/title-meta.js`).
+- Query: `?title=<portal name>&year=<year>&kind=movie|series|auto&category=<category title>`
+- Matching goes through `title-matcher` (never `results[0]`); year-less retry then near-exact title. One TMDB detail call per title (`append_to_response`)
+- Returns `{ found, tmdbId, kind, imdbId, title, originalTitle, tagline, overview, backdrop, poster, logo, genres[], runtime, year, certification, voteAverage, voteCount, cast[], director, creators[], numberOfSeasons, numberOfEpisodes, seasons[], trailerKey, similar[] }` — images are same-origin `/api/image?url=https://image.tmdb.org/t/p/<size>/…` URLs; `similar` = TMDB recommendations+similar mapped onto **playable catalog rows** (tmdb_id, then cleaned title+year), padded with newest rows from the same portal category
+- `{ found: false, reason: 'no_match'|'tmdb_error'|'adult'|'cam' }` when not matched; adult/CAM titles are never sent to TMDB
+- Cache: `db/meta.db` — found 7 d, not-found 1 d, in-flight dedupe; TMDB failure serves a stale found row if any
+- Writes `tmdb_id` back to `catalog.db` when matched
+
+### `GET /api/vod/:id/meta/season/:number`
+TMDB season detail for the modal's episode list.
+- Query: `?title=&year=` (same matching as `/meta`)
+- Returns `{ found, tmdbId, seasonNumber, name, overview, poster, episodes: [{ number, name, overview, still, runtime, airDate, voteAverage }] }`; the frontend merges by episode number (`mergeEpisodeMeta`)
+
 ### `GET /api/vod/:categoryId`
 VOD items with pagination and optional series detection.
 - Query: `?page=1&search=query&detect_series=true&sortby=added|top|rating|name`
 - `sortby` defaults to `added`. Unknown keys are ignored (fall back to `added`) so the portal does not silently return oldest-first
 - `added` lists are re-sorted newest-first; `top` / `rating` / `name` keep portal order
 - Returns: `{ movies, total_items, max_page_items, page_count, current_page }`
-- Response header `X-Cache: HIT|MISS` — pages are cached 5 min in `services/vod-list-cache.js` keyed `${categoryId}:${page}:${sortby}:${search}`
+- Response header `X-Cache: HIT|STALE|MISS` — pages are cached in `services/vod-list-cache.js` keyed `${categoryId}:${page}:${sortby}:${search}`: fresh 5 min (`HIT`), then served instantly as `STALE` (≤ 30 min) while one background refetch runs, `MISS` only when cold. `/api/vod/most-watched` shares the cache (`*:1:top:`) and header. The warmer (`services/vod-warm.js`, `VOD_WARM_CACHE`) force-refreshes Most Watched + page 1 (`added`) of every non-adult/CAM category every 240 s, so browse requests are `HIT`s (≈ 7 ms) instead of 3–8 s portal round-trips
 - Movies include cached `rating` / `ratingProvider` from `ratings.db` when a real score is stored
 - `detect_series=true` adds `is_series` boolean to each movie (expensive!). Skipped entirely for CAM categories; CAM items get `is_series: false` without a file-list probe.
 
@@ -128,7 +155,7 @@ IMDB rating for VOD content.
 
 ### `GET /api/image?url=...`
 CORS-safe image proxy.
-- Only allows same-domain images (STB_HOSTNAME)
+- Allows the portal host (STB_HOSTNAME) plus the allow-list in `services/image-allowlist.js`: `image.tmdb.org`, `img.youtube.com`, `i.ytimg.com` (TMDB backdrops/posters/stills for the hero and detail modal)
 - Returns image with `Cache-Control: public, max-age=86400`
 - Handles both absolute and relative URLs
 
@@ -169,6 +196,44 @@ Update subtitle timing offset (NOT YET IMPLEMENTED - returns 501).
 
 ### `DELETE /api/subtitles/cache/:cacheId`
 Delete a cached subtitle from SQLite.
+
+## TV Remote Endpoints (`services/remote-commands.js`)
+
+The TV receiver (app opened with `?tv=legacy`) polls for commands; a phone/desktop opens `/remote` to send them. State is in-memory, capped (`MAX_COMMANDS`), and every payload is sanitised against `SUPPORTED_COMMANDS` / `PLAYER_CONTROL_ACTIONS` / allow-listed payload fields.
+
+### `GET /remote`
+Serves the app shell (`getAppShellPath()`); the frontend renders the remote UI for this path.
+
+### `POST /api/remote/command`
+- Body: `{ type: 'play-vod'|'play-live'|'play-episode'|'player-control'|'close-player'|'ping', payload }` (JSON, 32 kB limit)
+- Returns `201 { command: { seq, type, payload, createdAt } }`; `400 { error }` for unsupported type/action or invalid `seek` / `seek-relative` numbers
+
+### `GET /api/remote/events`
+- Query: `?after=<seq>`
+- Returns `{ latestSeq, commands }` — commands with `seq` greater than `after`; the receiver backs off per `src/utils/remote-poll.js`
+
+### `POST /api/remote/status`
+- Body: playback status from the receiver (`state`, `title`, `subtitle`, `type`, `currentTime`, `duration`, `muted`, `isFullscreen`; 16 kB limit)
+- Returns `{ status }` after sanitising
+
+### `GET /api/remote/status`
+Returns `{ status }` — the last playback status pushed by the receiver (`state: 'idle'` when none).
+
+## TV Debug Log Endpoints (`services/tv-debug-log.js`)
+
+In-memory ring of receiver log entries (`MAX_LOGS`), values truncated/depth-limited by `sanitizeValue`. The client posts only when `CONFIG.FEATURES.ENABLE_TV_DEBUG_LOG` is on (`?tvdebug=1` or a TV user-agent).
+
+### `POST /api/tv-debug/log`
+- Body: `{ level, event, details }` (32 kB limit) → `201 { entry }`
+
+### `GET /api/tv-debug/logs`
+- Query: `?after=<id>` → `{ logs, latestId }`
+
+### `POST /api/tv-debug/clear`
+Clears the ring; returns the clear result.
+
+### `GET /tv-debug`
+Self-contained HTML page that polls `/api/tv-debug/logs` every second and renders entries newest-first with a Clear button. Printed by `scripts/start-tv-server.sh` as the Debug URL.
 
 ## Debug Endpoints
 

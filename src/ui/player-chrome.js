@@ -4,14 +4,18 @@
  * Owns the presentation-only behaviours that sit on top of the existing
  * transport bar: auto-hiding controls + cursor, click-to-toggle with a
  * centred flash glyph, buffering ring, seek-bar time tooltip, playback speed
- * menu, LIVE pill and the "Next episode" countdown card.
+ * menu, LIVE pill, the "Next episode" countdown card, skip zones, persisted
+ * volume, a pause title card and the keyboard-help overlay.
  *
  * It never touches playback itself — play/pause, fullscreen and next episode
  * are delegated to the callbacks supplied by main.js.
  */
 
 const PLAYBACK_RATE_KEY = 'iptv_playback_rate';
+const PLAYBACK_VOLUME_KEY = 'iptv_playback_volume';
+const PLAYBACK_MUTED_KEY = 'iptv_playback_muted';
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SKIP_SECONDS = 10;
 const ACTIVITY_EVENTS = ['mousemove', 'keydown', 'touchstart', 'click'];
 const DOUBLE_CLICK_MS = 250;
 /** How long after a touch that woke idle chrome the follow-up click is swallowed. */
@@ -63,6 +67,8 @@ export function createPlayerChrome({
   onTogglePlay,
   onToggleFullscreen,
   onNextEpisode,
+  onSeekBy,
+  onSeekPercent,
   formatTime,
   storage = window.localStorage,
   idleMs = 3000,
@@ -72,7 +78,9 @@ export function createPlayerChrome({
   const callbacks = {
     togglePlay: typeof onTogglePlay === 'function' ? onTogglePlay : noop,
     toggleFullscreen: typeof onToggleFullscreen === 'function' ? onToggleFullscreen : noop,
-    nextEpisode: typeof onNextEpisode === 'function' ? onNextEpisode : noop
+    nextEpisode: typeof onNextEpisode === 'function' ? onNextEpisode : noop,
+    seekBy: typeof onSeekBy === 'function' ? onSeekBy : noop,
+    seekPercent: typeof onSeekPercent === 'function' ? onSeekPercent : noop
   };
   const fmt = typeof formatTime === 'function' ? formatTime : (seconds) => String(Math.floor(seconds || 0));
 
@@ -97,6 +105,12 @@ export function createPlayerChrome({
   let tooltipEl = null;
   let livePill = null;
   let nextUp = null;
+  let pauseCard = null;
+  let helpEl = null;
+  let helpOpen = false;
+  let titleCardData = null;
+  /** Left/right third recorded on an awake-chrome touch, consumed by the follow-up click. */
+  let pendingSkipZone = null;
 
   // -------------------------------------------------------------------------
   // Helpers
@@ -125,6 +139,97 @@ export function createPlayerChrome({
     return null;
   }
 
+  function isLiveMode() {
+    return overlay.classList.contains('is-live');
+  }
+
+  function clientXFrom(event) {
+    if (!event) return Number.NaN;
+    if (Number.isFinite(event.clientX)) return event.clientX;
+    const touch = (event.touches && event.touches[0])
+      || (event.changedTouches && event.changedTouches[0]);
+    if (touch && Number.isFinite(touch.clientX)) return touch.clientX;
+    return Number.NaN;
+  }
+
+  function skipZoneFromEvent(event) {
+    const x = clientXFrom(event);
+    if (!Number.isFinite(x)) return 'center';
+    const rect = typeof video.getBoundingClientRect === 'function' ? video.getBoundingClientRect() : null;
+    if (!rect || !(rect.width > 0)) return 'center';
+    const pct = (x - rect.left) / rect.width;
+    if (pct < 1 / 3) return 'left';
+    if (pct > 2 / 3) return 'right';
+    return 'center';
+  }
+
+  function applySkip(zone) {
+    if (zone === 'left') {
+      callbacks.seekBy(-SKIP_SECONDS);
+      flash('back');
+    } else if (zone === 'right') {
+      callbacks.seekBy(SKIP_SECONDS);
+      flash('forward');
+    }
+  }
+
+  function volumeSlider() {
+    return (overlay.querySelector && overlay.querySelector('#video-volume')) || null;
+  }
+
+  function readStoredVolume() {
+    try {
+      const raw = storage && typeof storage.getItem === 'function'
+        ? storage.getItem(PLAYBACK_VOLUME_KEY)
+        : null;
+      if (raw == null || raw === '') return null;
+      const parsed = Number.parseFloat(raw);
+      return Number.isFinite(parsed) ? clamp01(parsed) : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function readStoredMuted() {
+    try {
+      const raw = storage && typeof storage.getItem === 'function'
+        ? storage.getItem(PLAYBACK_MUTED_KEY)
+        : null;
+      if (raw == null) return null;
+      return raw === '1';
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function persistVolume() {
+    try {
+      if (storage && typeof storage.setItem === 'function') {
+        storage.setItem(PLAYBACK_VOLUME_KEY, String(clamp01(Number(video.volume))));
+        storage.setItem(PLAYBACK_MUTED_KEY, video.muted ? '1' : '0');
+      }
+    } catch (_error) {
+      // Storage may be unavailable (private mode / quota).
+    }
+    const slider = volumeSlider();
+    if (slider) slider.value = String(clamp01(Number(video.volume)));
+  }
+
+  function applyVolumeFromStorage() {
+    const vol = readStoredVolume();
+    if (vol !== null) video.volume = vol;
+    const muted = readStoredMuted();
+    if (muted !== null) video.muted = muted;
+    const slider = volumeSlider();
+    if (slider) {
+      const shown = vol !== null ? vol : clamp01(Number(video.volume));
+      slider.value = String(shown);
+    }
+  }
+
+  applyVolumeFromStorage();
+  on(video, 'volumechange', persistVolume);
+
   // -------------------------------------------------------------------------
   // 1. Idle auto-hide
   // -------------------------------------------------------------------------
@@ -135,7 +240,7 @@ export function createPlayerChrome({
   }
 
   function canIdle() {
-    return !destroyed && isPlaying() && !hoveringControls && !menuOpen;
+    return !destroyed && isPlaying() && !hoveringControls && !menuOpen && !helpOpen;
   }
 
   function scheduleIdle() {
@@ -159,14 +264,18 @@ export function createPlayerChrome({
    * non-interactive, so the tap lands on the video; remember to swallow the
    * click that follows it instead of toggling playback.
    */
-  function handleTouchStart() {
+  function handleTouchStart(event) {
     if (overlay.classList.contains('chrome-idle')) {
       suppressClickAfterTouchWake = true;
+      pendingSkipZone = null;
       touchWakeTimer = clearTimer(touchWakeTimer);
       touchWakeTimer = windowRef.setTimeout(() => {
         touchWakeTimer = null;
         suppressClickAfterTouchWake = false;
       }, TOUCH_WAKE_CLICK_MS);
+    } else if (!isLiveMode()) {
+      const zone = skipZoneFromEvent(event);
+      pendingSkipZone = zone === 'center' ? null : zone;
     }
     wake();
   }
@@ -180,6 +289,7 @@ export function createPlayerChrome({
     } else {
       scheduleIdle();
     }
+    syncTitleCard();
   }
 
   for (const type of ACTIVITY_EVENTS) {
@@ -202,14 +312,17 @@ export function createPlayerChrome({
   on(video, 'play', () => {
     pausedOverride = null;
     scheduleIdle();
+    syncTitleCard();
   });
   on(video, 'pause', () => {
     pausedOverride = null;
     wake();
+    syncTitleCard();
   });
   on(video, 'ended', () => {
     pausedOverride = null;
     wake();
+    syncTitleCard();
   });
 
   // -------------------------------------------------------------------------
@@ -243,8 +356,20 @@ export function createPlayerChrome({
     if (suppressClickAfterTouchWake) {
       // The tap already did its job (revealed the chrome); do not toggle.
       suppressClickAfterTouchWake = false;
+      pendingSkipZone = null;
       touchWakeTimer = clearTimer(touchWakeTimer);
       return;
+    }
+    if (!isLiveMode()) {
+      const zone = pendingSkipZone || skipZoneFromEvent(event);
+      pendingSkipZone = null;
+      if (zone === 'left' || zone === 'right') {
+        clickTimer = clearTimer(clickTimer);
+        applySkip(zone);
+        return;
+      }
+    } else {
+      pendingSkipZone = null;
     }
     if (clickTimer !== null) {
       // Second click inside the window: it is a double click → fullscreen.
@@ -483,6 +608,7 @@ export function createPlayerChrome({
       hideTooltip();
       closeMenu();
     }
+    syncTitleCard();
   }
 
   // -------------------------------------------------------------------------
@@ -542,7 +668,7 @@ export function createPlayerChrome({
     const actions = createEl('div', 'player-next-up-actions');
     const playNow = createEl('button', 'player-next-up-play', 'Play now');
     playNow.type = 'button';
-    const cancel = createEl('button', 'player-next-up-cancel', 'Cancel');
+    const cancel = createEl('button', 'player-next-up-cancel', 'Watch credits');
     cancel.type = 'button';
     actions.appendChild(playNow);
     actions.appendChild(cancel);
@@ -593,6 +719,132 @@ export function createPlayerChrome({
   }
 
   // -------------------------------------------------------------------------
+  // 10. Pause title card
+  // -------------------------------------------------------------------------
+
+  function ensurePauseCard() {
+    if (pauseCard) return pauseCard;
+    pauseCard = createEl('div', 'player-pause-card');
+    pauseCard.setAttribute('aria-hidden', 'true');
+    pauseCard.appendChild(createEl('div', 'player-pause-card-title'));
+    pauseCard.appendChild(createEl('div', 'player-pause-card-subtitle'));
+    pauseCard.appendChild(createEl('div', 'player-pause-card-remaining'));
+    overlay.appendChild(pauseCard);
+    return pauseCard;
+  }
+
+  function syncTitleCard() {
+    if (destroyed) return;
+    const show = Boolean(titleCardData) && !isPlaying() && !isLiveMode();
+    if (!show) {
+      if (pauseCard) {
+        pauseCard.classList.remove('is-visible');
+        pauseCard.setAttribute('aria-hidden', 'true');
+      }
+      return;
+    }
+    const card = ensurePauseCard();
+    card.querySelector('.player-pause-card-title').textContent = titleCardData.title;
+    const sub = card.querySelector('.player-pause-card-subtitle');
+    sub.textContent = titleCardData.subtitle;
+    sub.hidden = !titleCardData.subtitle;
+    const rem = card.querySelector('.player-pause-card-remaining');
+    rem.textContent = titleCardData.remaining;
+    rem.hidden = !titleCardData.remaining;
+    card.classList.add('is-visible');
+    card.setAttribute('aria-hidden', 'false');
+  }
+
+  function setTitleCard({ title = '', subtitle = '', remaining = '' } = {}) {
+    if (destroyed) return;
+    titleCardData = {
+      title: String(title || ''),
+      subtitle: String(subtitle || ''),
+      remaining: String(remaining || '')
+    };
+    syncTitleCard();
+  }
+
+  // -------------------------------------------------------------------------
+  // 11. Keyboard help overlay
+  // -------------------------------------------------------------------------
+
+  const HELP_ROWS = [
+    ['Space / K', 'Play / pause'],
+    ['J / L or ← / →', 'Skip ±10s'],
+    ['↑ / ↓', 'Volume'],
+    ['M', 'Mute'],
+    ['F', 'Fullscreen'],
+    ['0–9', 'Seek'],
+    ['N', 'Next episode'],
+    ['Esc', 'Close'],
+    ['?', 'Help']
+  ];
+
+  function ensureHelp() {
+    if (helpEl) return helpEl;
+    helpEl = createEl('div', 'player-help');
+    helpEl.id = 'player-help';
+    helpEl.setAttribute('role', 'dialog');
+    helpEl.setAttribute('aria-label', 'Keyboard shortcuts');
+    helpEl.hidden = true;
+    const panel = createEl('div', 'player-help-panel');
+    panel.appendChild(createEl('h2', 'player-help-title', 'Keyboard shortcuts'));
+    const list = createEl('ul', 'player-help-list');
+    for (const [keys, action] of HELP_ROWS) {
+      const row = createEl('li', 'player-help-row');
+      row.appendChild(createEl('kbd', 'player-help-keys', keys));
+      row.appendChild(createEl('span', 'player-help-action', action));
+      list.appendChild(row);
+    }
+    panel.appendChild(list);
+    helpEl.appendChild(panel);
+    overlay.appendChild(helpEl);
+    return helpEl;
+  }
+
+  function isHelpOpen() {
+    return helpOpen;
+  }
+
+  function hideHelp() {
+    if (!helpOpen) return;
+    helpOpen = false;
+    if (helpEl) {
+      helpEl.hidden = true;
+      helpEl.classList.remove('is-open');
+    }
+    documentRef.removeEventListener('keydown', handleHelpKeydown, true);
+    scheduleIdle();
+  }
+
+  function showHelp() {
+    if (destroyed) return;
+    ensureHelp();
+    helpOpen = true;
+    helpEl.hidden = false;
+    helpEl.classList.add('is-open');
+    documentRef.addEventListener('keydown', handleHelpKeydown, true);
+    wake();
+  }
+
+  function toggleHelp() {
+    if (destroyed) return;
+    if (helpOpen) hideHelp();
+    else showHelp();
+  }
+
+  function handleHelpKeydown(event) {
+    if (!helpOpen || !isEscapeKey(event)) return;
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    hideHelp();
+  }
+
+  on(overlay, 'keydown', handleHelpKeydown);
+
+  // -------------------------------------------------------------------------
   // 9. destroy
   // -------------------------------------------------------------------------
 
@@ -600,6 +852,7 @@ export function createPlayerChrome({
     if (destroyed) return;
     destroyed = true;
     closeMenu();
+    hideHelp();
     hideNextUpCountdown();
     idleTimer = clearTimer(idleTimer);
     clickTimer = clearTimer(clickTimer);
@@ -607,6 +860,9 @@ export function createPlayerChrome({
     spinnerTimer = clearTimer(spinnerTimer);
     touchWakeTimer = clearTimer(touchWakeTimer);
     suppressClickAfterTouchWake = false;
+    pendingSkipZone = null;
+    helpOpen = false;
+    titleCardData = null;
     for (const { target, type, handler, options } of bindings) {
       target.removeEventListener(type, handler, options);
     }
@@ -615,6 +871,8 @@ export function createPlayerChrome({
     spinnerEl = removeEl(spinnerEl);
     tooltipEl = removeEl(tooltipEl);
     livePill = removeEl(livePill);
+    pauseCard = removeEl(pauseCard);
+    helpEl = removeEl(helpEl);
     removeEl(speedMenu);
     removeEl(speedButton);
     overlay.classList.remove('chrome-idle');
@@ -630,6 +888,10 @@ export function createPlayerChrome({
     flash,
     showNextUpCountdown,
     hideNextUpCountdown,
+    setTitleCard,
+    toggleHelp,
+    hideHelp,
+    isHelpOpen,
     wake,
     destroy
   };
